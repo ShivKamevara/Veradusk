@@ -1,0 +1,257 @@
+import type { ApiEndpoint, ApiRole } from '../types';
+
+export interface EndpointMetrics {
+  latencyMs: number | null;
+  tokensPerSecond: number | null;
+  lastCheckedAt: string | null;
+  cooldownUntil: number | null;
+  lastError: string | null;
+}
+
+interface ChatCompletionChunk {
+  choices?: Array<{
+    delta?: { content?: string | Array<{ text?: string }> };
+    finish_reason?: string | null;
+  }>;
+}
+
+const EMPTY_METRICS = (): EndpointMetrics => ({
+  latencyMs: null,
+  tokensPerSecond: null,
+  lastCheckedAt: null,
+  cooldownUntil: null,
+  lastError: null,
+});
+
+function endpointUrl(baseUrl: string, path: string): string {
+  return `${baseUrl.trim().replace(/\/+$/, '')}/${path}`;
+}
+
+function getErrorMessage(body: string, status: number): string {
+  if (!body) return `Request failed with HTTP ${status}.`;
+  try {
+    const parsed: unknown = JSON.parse(body);
+    if (typeof parsed === 'object' && parsed !== null && 'error' in parsed) {
+      const error = parsed.error;
+      if (typeof error === 'object' && error !== null && 'message' in error && typeof error.message === 'string') {
+        return error.message;
+      }
+    }
+  } catch {
+    return body.slice(0, 300);
+  }
+  return body.slice(0, 300);
+}
+
+function cooldownMilliseconds(response: Response): number {
+  const retryAfter = response.headers.get('retry-after');
+  if (retryAfter) {
+    const seconds = Number(retryAfter);
+    if (Number.isFinite(seconds)) return Math.max(1_000, Math.min(seconds * 1_000, 120_000));
+    const date = Date.parse(retryAfter);
+    if (Number.isFinite(date)) return Math.max(1_000, Math.min(date - Date.now(), 120_000));
+  }
+  return 60_000;
+}
+
+function extractContent(chunk: ChatCompletionChunk): string {
+  const content = chunk.choices?.[0]?.delta?.content;
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) return content.map((part) => part.text ?? '').join('');
+  return '';
+}
+
+export class ApiPool {
+  private endpoints: ApiEndpoint[] = [];
+  private readonly metrics = new Map<string, EndpointMetrics>();
+
+  configure(endpoints: ApiEndpoint[]): void {
+    this.endpoints = endpoints.map((endpoint) => ({ ...endpoint, roles: [...endpoint.roles] }));
+    for (const endpoint of endpoints) {
+      if (!this.metrics.has(endpoint.id)) this.metrics.set(endpoint.id, EMPTY_METRICS());
+    }
+    for (const id of this.metrics.keys()) {
+      if (!endpoints.some((endpoint) => endpoint.id === id)) this.metrics.delete(id);
+    }
+  }
+
+  getMetrics(endpointId: string): EndpointMetrics {
+    return { ...(this.metrics.get(endpointId) ?? EMPTY_METRICS()) };
+  }
+
+  getEndpoints(): ApiEndpoint[] {
+    return this.endpoints.map((endpoint) => ({ ...endpoint, roles: [...endpoint.roles] }));
+  }
+
+  async ping(endpoint: ApiEndpoint): Promise<number> {
+    const start = performance.now();
+    const response = await fetch(endpointUrl(endpoint.baseUrl, 'models'), {
+      headers: endpoint.apiKey ? { Authorization: `Bearer ${endpoint.apiKey}` } : {},
+    });
+    const latencyMs = Math.round(performance.now() - start);
+    const metrics = this.metrics.get(endpoint.id) ?? EMPTY_METRICS();
+    metrics.latencyMs = latencyMs;
+    metrics.lastCheckedAt = new Date().toISOString();
+    metrics.lastError = response.ok ? null : `HTTP ${response.status}: ${getErrorMessage(await response.text(), response.status)}`;
+    this.metrics.set(endpoint.id, metrics);
+    if (!response.ok) throw new Error(metrics.lastError ?? `Endpoint returned HTTP ${response.status}.`);
+    return latencyMs;
+  }
+
+  streamChat(
+    role: ApiRole,
+    messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
+    signal?: AbortSignal,
+  ): ReadableStream<string> {
+    const candidates = this.endpoints.filter(
+      (endpoint) =>
+        endpoint.enabled &&
+        endpoint.roles.includes(role) &&
+        (this.metrics.get(endpoint.id)?.cooldownUntil ?? 0) <= Date.now(),
+    );
+    if (candidates.length === 0) {
+      return new ReadableStream({
+        start(controller) {
+          controller.error(new Error(`No enabled, available endpoint is assigned to the "${role}" role.`));
+        },
+      });
+    }
+
+    return new ReadableStream<string>({
+      start: async (controller) => {
+        const failures: string[] = [];
+        for (const endpoint of candidates) {
+          if (signal?.aborted) {
+            controller.error(new DOMException('The request was cancelled.', 'AbortError'));
+            return;
+          }
+          const startedAt = performance.now();
+          const metrics = this.metrics.get(endpoint.id) ?? EMPTY_METRICS();
+          let responseStarted = false;
+          try {
+            const response = await fetch(endpointUrl(endpoint.baseUrl, 'chat/completions'), {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                ...(endpoint.apiKey ? { Authorization: `Bearer ${endpoint.apiKey}` } : {}),
+              },
+              body: JSON.stringify({
+                model: endpoint.model,
+                messages,
+                stream: true,
+              }),
+              signal,
+            });
+            metrics.latencyMs = Math.round(performance.now() - startedAt);
+            metrics.lastCheckedAt = new Date().toISOString();
+            if (response.status === 429) {
+              const duration = cooldownMilliseconds(response);
+              metrics.cooldownUntil = Date.now() + duration;
+              metrics.lastError = `Rate limited; cooling down for ${Math.ceil(duration / 1_000)}s.`;
+              this.metrics.set(endpoint.id, metrics);
+              failures.push(`${endpoint.name}: ${metrics.lastError}`);
+              continue;
+            }
+            if (!response.ok) {
+              const message = getErrorMessage(await response.text(), response.status);
+              metrics.lastError = `HTTP ${response.status}: ${message}`;
+              this.metrics.set(endpoint.id, metrics);
+              failures.push(`${endpoint.name}: ${metrics.lastError}`);
+              continue;
+            }
+            if (!response.body) {
+              metrics.lastError = 'The endpoint returned an empty response body.';
+              this.metrics.set(endpoint.id, metrics);
+              failures.push(`${endpoint.name}: ${metrics.lastError}`);
+              continue;
+            }
+            responseStarted = true;
+            await this.readEventStream(response.body, controller, metrics, startedAt, signal);
+            metrics.lastError = null;
+            metrics.cooldownUntil = null;
+            this.metrics.set(endpoint.id, metrics);
+            controller.close();
+            return;
+          } catch (error) {
+            if (signal?.aborted) {
+              controller.error(new DOMException('The request was cancelled.', 'AbortError'));
+              return;
+            }
+            metrics.lastError = error instanceof Error ? error.message : 'Network request failed.';
+            this.metrics.set(endpoint.id, metrics);
+            if (responseStarted) {
+              controller.error(error);
+              return;
+            }
+            failures.push(`${endpoint.name}: ${metrics.lastError}`);
+          }
+        }
+        controller.error(new Error(`All configured endpoints failed. ${failures.join(' | ')}`));
+      },
+    });
+  }
+
+  private async readEventStream(
+    body: ReadableStream<Uint8Array>,
+    controller: ReadableStreamDefaultController<string>,
+    metrics: EndpointMetrics,
+    startedAt: number,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const reader = body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let tokenCount = 0;
+    let finished = false;
+    try {
+      while (!finished) {
+        if (signal?.aborted) throw new DOMException('The request was cancelled.', 'AbortError');
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split(/\r?\n/);
+        buffer = lines.pop() ?? '';
+        for (const line of lines) {
+          if (!line.startsWith('data:')) continue;
+          const data = line.slice(5).trim();
+          if (data === '[DONE]') {
+            finished = true;
+            break;
+          }
+          try {
+            const content = extractContent(JSON.parse(data) as ChatCompletionChunk);
+            if (content) {
+              tokenCount += Math.max(1, Math.ceil(content.length / 4));
+              controller.enqueue(content);
+            }
+          } catch (error) {
+            if (error instanceof SyntaxError) continue;
+            throw error;
+          }
+        }
+      }
+      buffer += decoder.decode();
+      if (!finished && buffer.startsWith('data:')) {
+        const data = buffer.slice(5).trim();
+        if (data && data !== '[DONE]') {
+          try {
+            const content = extractContent(JSON.parse(data) as ChatCompletionChunk);
+            if (content) {
+              tokenCount += Math.max(1, Math.ceil(content.length / 4));
+              controller.enqueue(content);
+            }
+          } catch (error) {
+            if (!(error instanceof SyntaxError)) throw error;
+          }
+        }
+      }
+    } finally {
+      if (finished || signal?.aborted) await reader.cancel();
+      reader.releaseLock();
+      const elapsedSeconds = Math.max((performance.now() - startedAt) / 1_000, 0.001);
+      metrics.tokensPerSecond = Math.round((tokenCount / elapsedSeconds) * 10) / 10;
+    }
+  }
+}
+
+export const apiPool = new ApiPool();
