@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { Check, FlaskConical, Pencil, Plus, Save, Trash2, X } from 'lucide-react';
-import { apiPool } from '../core/apiPool';
+import { Check, FlaskConical, Pencil, Plus, Save, Search, Trash2, X } from 'lucide-react';
+import { apiPool, DEFAULT_MAX_TOKENS } from '../core/apiPool';
 import type { ApiEndpoint, ApiRole } from '../types';
 
 const roles: ApiRole[] = ['creative', 'fast_utility', 'architect', 'worker'];
@@ -20,6 +20,8 @@ const emptyDraft = (): ApiEndpoint => ({
   baseUrl: 'https://api.openai.com/v1',
   apiKey: '',
   model: '',
+  maxTokens: DEFAULT_MAX_TOKENS,
+  supportsVision: false,
   roles: ['creative'],
   enabled: true,
   createdAt: new Date().toISOString(),
@@ -39,6 +41,9 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [isSaving, setIsSaving] = useState(false);
+  const [availableModels, setAvailableModels] = useState<string[]>([]);
+  const [modelSearch, setModelSearch] = useState('');
+  const [fetchingModels, setFetchingModels] = useState(false);
 
   if (!isOpen) return null;
 
@@ -62,8 +67,15 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
   }
 
   function editEndpoint(endpoint: ApiEndpoint) {
-    setDraft({ ...endpoint, roles: [...endpoint.roles] });
+    setDraft({
+      ...endpoint,
+      maxTokens: endpoint.maxTokens ?? DEFAULT_MAX_TOKENS,
+      supportsVision: endpoint.supportsVision ?? false,
+      roles: [...endpoint.roles],
+    });
     setEditingId(endpoint.id);
+    setAvailableModels([]);
+    setModelSearch('');
     setNotice('');
     setError('');
   }
@@ -118,6 +130,8 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
       name,
       baseUrl,
       model,
+      maxTokens: Math.max(1, Math.min(128_000, Math.floor(draft.maxTokens ?? DEFAULT_MAX_TOKENS))),
+      supportsVision: draft.supportsVision ?? false,
       apiKey: draft.apiKey.trim(),
       createdAt: editingId ? draft.createdAt : new Date().toISOString(),
     };
@@ -144,6 +158,23 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
       setError(testError instanceof Error ? testError.message : 'Endpoint test failed.');
       setNotice('');
       onHealthChange();
+    }
+  }
+
+  async function fetchModels() {
+    setFetchingModels(true);
+    setError('');
+    setNotice('');
+    try {
+      const models = await apiPool.fetchModels({ baseUrl: draft.baseUrl, apiKey: draft.apiKey });
+      setAvailableModels(models);
+      setModelSearch('');
+      setNotice(`Loaded ${models.length} model IDs. Search and choose a model below.`);
+    } catch (modelError) {
+      setAvailableModels([]);
+      setError(modelError instanceof Error ? modelError.message : 'Unable to load model IDs.');
+    } finally {
+      setFetchingModels(false);
     }
   }
 
@@ -181,16 +212,43 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
                 <label className="text-xs text-slate-400">Display name
                   <input value={draft.name} onChange={(event) => setField('name', event.target.value)} className="mt-1 w-full rounded-lg border border-line bg-panel px-3 py-2 text-sm text-white" placeholder="My provider" />
                 </label>
-                <label className="text-xs text-slate-400">Model
-                  <input value={draft.model} onChange={(event) => setField('model', event.target.value)} className="mt-1 w-full rounded-lg border border-line bg-panel px-3 py-2 text-sm text-white" placeholder="model-id" />
-                </label>
+                <div>
+                  <label htmlFor="endpoint-model" className="text-xs text-slate-400">Model ID</label>
+                  <div className="mt-1 flex gap-1">
+                    <input id="endpoint-model" value={draft.model} onChange={(event) => setField('model', event.target.value)} className="min-w-0 flex-1 rounded-lg border border-line bg-panel px-3 py-2 text-sm text-white" placeholder="model-id" />
+                    <button type="button" onClick={() => void fetchModels()} disabled={fetchingModels || !draft.baseUrl.trim()} className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-line px-2 text-xs text-slate-300 hover:border-accent/50 hover:text-white disabled:opacity-40">
+                      <Search size={13} />{fetchingModels ? 'Loading' : 'Fetch Models'}
+                    </button>
+                  </div>
+                </div>
               </div>
+              {availableModels.length > 0 && (
+                <div className="rounded-lg border border-line bg-panel p-2">
+                  <input value={modelSearch} onChange={(event) => setModelSearch(event.target.value)} className="w-full rounded-md border border-line bg-ink px-2.5 py-2 text-xs text-white" placeholder="Search available model IDs…" aria-label="Search model IDs" />
+                  <div className="scrollbar-thin mt-1 max-h-32 overflow-y-auto">
+                    {availableModels.filter((model) => model.toLowerCase().includes(modelSearch.toLowerCase())).map((model) => (
+                      <button key={model} type="button" onClick={() => { setField('model', model); setAvailableModels([]); }} className="block w-full truncate rounded px-2 py-1.5 text-left text-xs text-slate-300 hover:bg-accent/10 hover:text-white">{model}</button>
+                    ))}
+                    {availableModels.filter((model) => model.toLowerCase().includes(modelSearch.toLowerCase())).length === 0 && <p className="px-2 py-2 text-xs text-slate-500">No matching model IDs.</p>}
+                  </div>
+                </div>
+              )}
               <label className="block text-xs text-slate-400">OpenAI-compatible base URL
                 <input value={draft.baseUrl} onChange={(event) => setField('baseUrl', event.target.value)} className="mt-1 w-full rounded-lg border border-line bg-panel px-3 py-2 text-sm text-white" placeholder="https://api.example.com/v1" />
               </label>
               <label className="block text-xs text-slate-400">API key <span className="text-slate-600">(leave blank for local providers)</span>
                 <input type="password" autoComplete="new-password" value={draft.apiKey} onChange={(event) => setField('apiKey', event.target.value)} className="mt-1 w-full rounded-lg border border-line bg-panel px-3 py-2 text-sm text-white" placeholder="Stored encrypted in this browser" />
               </label>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="text-xs text-slate-400">Maximum output tokens
+                  <input type="number" min={1} max={128000} value={draft.maxTokens ?? DEFAULT_MAX_TOKENS} onChange={(event) => setField('maxTokens', Math.max(1, Number(event.target.value) || DEFAULT_MAX_TOKENS))} className="mt-1 w-full rounded-lg border border-line bg-panel px-3 py-2 text-sm text-white" />
+                  <span className="mt-1 block text-[10px] text-slate-600">Default: {DEFAULT_MAX_TOKENS}; lower this for limited-credit providers.</span>
+                </label>
+                <label className="flex items-center gap-2 self-center text-xs text-slate-300">
+                  <input type="checkbox" checked={draft.supportsVision ?? false} onChange={(event) => setField('supportsVision', event.target.checked)} className="accent-violet-400" />
+                  This model supports image input (vision)
+                </label>
+              </div>
               <fieldset>
                 <legend className="text-xs text-slate-400">Route this endpoint to</legend>
                 <div className="mt-2 flex flex-wrap gap-x-4 gap-y-2">

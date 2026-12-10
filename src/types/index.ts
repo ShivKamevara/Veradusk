@@ -6,6 +6,8 @@ export interface ApiEndpoint {
   baseUrl: string;
   apiKey: string;
   model: string;
+  maxTokens?: number;
+  supportsVision?: boolean;
   roles: ApiRole[];
   enabled: boolean;
   createdAt: string;
@@ -54,6 +56,7 @@ export interface CharacterCardV2 {
     name: string;
     description: string;
     personality: string;
+    backstory?: string;
     scenario: string;
     first_mes: string;
     mes_example: string;
@@ -128,4 +131,7 @@ export interface ChatMessage {
   content: string;
   createdAt: string;
   model?: string;
+  characterId?: string;
+  characterName?: string;
+  kind?: 'dialogue' | 'narrator';
 }

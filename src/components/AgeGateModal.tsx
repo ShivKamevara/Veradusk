@@ -22,8 +22,8 @@ export function AgeGateModal({ onAccept }: AgeGateModalProps) {
   }
 
   return (
-    <div className="fixed inset-0 z-50 grid place-items-center bg-black/80 p-4 backdrop-blur-md" role="dialog" aria-modal="true" aria-labelledby="age-gate-title">
-      <section className="w-full max-w-lg rounded-2xl border border-line bg-panel p-7 shadow-2xl shadow-black/50">
+    <div className="fixed inset-0 z-50 overflow-y-auto bg-black/80 p-4 backdrop-blur-md" role="dialog" aria-modal="true" aria-labelledby="age-gate-title">
+      <section className="mx-auto my-6 w-full max-w-lg rounded-2xl border border-line bg-panel p-7 shadow-2xl shadow-black/50">
         <div className="mb-5 grid h-12 w-12 place-items-center rounded-xl bg-accent/15 text-accent">
           <ShieldCheck size={24} />
         </div>

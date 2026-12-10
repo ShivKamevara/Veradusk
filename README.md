@@ -35,6 +35,25 @@ The PWA is served as a static client application. All vault operations require
 a browser with IndexedDB and Web Crypto support; use a secure context (HTTPS or
 localhost).
 
+## Roleplay and characters
+
+Open **Roleplay Studio** and add a character to use the Character Studio. Cards
+can be edited as Character Card V2, loaded from the five bundled templates, or
+imported/exported as JSON and PNG metadata. Generated avatars are cropped and
+compressed locally to 512×512 WebP. Character cards and roleplay history are
+encrypted in IndexedDB with the vault.
+
+Roleplay responses use the creative API role. Assign a fast-utility endpoint
+for automatic narrator beats when dialogue starts repeating. To have a model
+use an uploaded avatar during character generation, mark that endpoint's model
+as vision-capable in the API vault. Providers that do not support image input
+receive text only.
+
+Character voice can use browser speech synthesis and browser speech
+recognition without an API. The optional OpenAI-compatible speech mode sends
+audio requests directly to a configured provider's `/audio/speech` endpoint;
+local Kokoro-compatible servers can be configured as endpoints too.
+
 ## Support
 
 If you find Veradusk useful, you can optionally support development via

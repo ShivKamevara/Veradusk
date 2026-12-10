@@ -23,7 +23,10 @@ import { ApiVaultModal } from './components/ApiVaultModal';
 import { ProfileModal } from './components/ProfileModal';
 import { apiPool } from './core/apiPool';
 import { cryptoVault } from './core/cryptoVault';
-import type { ApiEndpoint, ApiRole, ChatMessage, LocalUserProfile } from './types';
+import { CharacterStudioModal } from './modules/characterStudio/CharacterStudioModal';
+import { createCharacterCard } from './modules/characterStudio/cardCodec';
+import { RoleplayWorkspace } from './modules/roleplay/RoleplayWorkspace';
+import type { ApiEndpoint, ApiRole, CharacterCardV2, ChatMessage, LocalUserProfile } from './types';
 
 type WorkspaceMode = 'roleplay' | 'dev' | 'sculpta';
 type VaultState = 'checking' | 'new' | 'locked' | 'unlocked' | 'error';
@@ -82,9 +85,12 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [apiModalOpen, setApiModalOpen] = useState(false);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [characterStudioOpen, setCharacterStudioOpen] = useState(false);
+  const [studioCharacter, setStudioCharacter] = useState<CharacterCardV2>(createCharacterCard());
   const [endpoints, setEndpoints] = useState<ApiEndpoint[]>([]);
   const [profile, setProfile] = useState<LocalUserProfile>(createDefaultProfile);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [characters, setCharacters] = useState<CharacterCardV2[]>([]);
   const [draft, setDraft] = useState('');
   const [streaming, setStreaming] = useState(false);
   const [chatError, setChatError] = useState('');
@@ -115,9 +121,11 @@ export default function App() {
     const storedEndpoints = await cryptoVault.get<ApiEndpoint[]>('api-endpoints') ?? [];
     const storedProfile = await cryptoVault.get<LocalUserProfile>('local-profile') ?? createDefaultProfile();
     const storedMessages = await cryptoVault.get<ChatMessage[]>('chat:main') ?? [];
+    const storedCharacters = await cryptoVault.get<CharacterCardV2[]>('characters') ?? [];
     setEndpoints(storedEndpoints);
     setProfile(storedProfile);
     setMessages(storedMessages);
+    setCharacters(storedCharacters);
     apiPool.configure(storedEndpoints);
   }
 
@@ -158,6 +166,31 @@ export default function App() {
   async function saveProfile(nextProfile: LocalUserProfile) {
     await cryptoVault.set('local-profile', nextProfile);
     setProfile(nextProfile);
+  }
+
+  async function saveCharacters(character: CharacterCardV2, relatedCharacters: CharacterCardV2[] = []) {
+    const upsert = (current: CharacterCardV2[], incoming: CharacterCardV2): CharacterCardV2[] => {
+      const currentId = incoming.data.extensions.localId;
+      const id = typeof currentId === 'string' && current.some((item) => item.data.extensions.localId === currentId)
+        ? currentId
+        : crypto.randomUUID();
+      const normalized = {
+        ...incoming,
+        data: { ...incoming.data, extensions: { ...incoming.data.extensions, localId: id } },
+      };
+      const index = current.findIndex((item) => item.data.extensions.localId === id);
+      if (index >= 0) return current.map((item, itemIndex) => itemIndex === index ? normalized : item);
+      return [...current, normalized];
+    };
+    let next = upsert(characters, character);
+    for (const related of relatedCharacters) next = upsert(next, related);
+    await cryptoVault.set('characters', next);
+    setCharacters(next);
+  }
+
+  function openCharacterStudio(character: CharacterCardV2 = createCharacterCard()) {
+    setStudioCharacter(character);
+    setCharacterStudioOpen(true);
   }
 
   async function importBundle(bundle: unknown, passphrase: string) {
@@ -231,6 +264,7 @@ export default function App() {
     setVaultState('locked');
     setMessages([]);
     setEndpoints([]);
+    setCharacters([]);
     setProfile(createDefaultProfile());
     apiPool.configure([]);
   }
@@ -342,6 +376,14 @@ export default function App() {
           </div>
         </header>
 
+        {mode === 'roleplay' ? (
+          <RoleplayWorkspace
+            characters={characters}
+            profile={profile}
+            onOpenStudio={openCharacterStudio}
+            onSaveCharacter={(character) => saveCharacters(character)}
+          />
+        ) : (
         <section className="flex min-h-0 flex-1 flex-col">
           <div className="mx-auto w-full max-w-4xl px-5 pb-2 pt-8 sm:px-8">
             <div className="flex items-start gap-3">
@@ -349,7 +391,7 @@ export default function App() {
                 {mode === 'dev' ? <Cpu size={19} /> : mode === 'sculpta' ? <Boxes size={19} /> : <Bot size={19} />}
               </div>
               <div>
-                <p className="text-xs font-semibold uppercase tracking-[0.18em] text-accent">{mode === 'roleplay' ? 'Creative workspace' : mode === 'dev' ? 'Parallel engineering workspace' : 'Browser-native 3D workspace'}</p>
+                <p className="text-xs font-semibold uppercase tracking-[0.18em] text-accent">{mode === 'dev' ? 'Parallel engineering workspace' : 'Browser-native 3D workspace'}</p>
                 <h1 className="mt-1 text-xl font-semibold text-white">{currentMode.title}</h1>
                 <p className="mt-1 text-sm text-slate-500">{currentMode.description}</p>
               </div>
@@ -399,6 +441,7 @@ export default function App() {
             </div>
           </div>
         </section>
+        )}
 
         <footer className="flex h-8 items-center justify-between border-t border-line bg-[#0a0c12] px-4 text-[10px] text-slate-500 sm:px-6">
           <span className="flex items-center gap-1.5"><span className="h-1.5 w-1.5 rounded-full bg-mint" />Vault unlocked · AES-GCM encrypted</span>
@@ -421,6 +464,12 @@ export default function App() {
         onSave={saveProfile}
         onExport={(passphrase) => cryptoVault.exportBundle(passphrase)}
         onImport={importBundle}
+      />
+      <CharacterStudioModal
+        isOpen={characterStudioOpen}
+        character={studioCharacter}
+        onClose={() => setCharacterStudioOpen(false)}
+        onSave={saveCharacters}
       />
     </div>
   );

@@ -15,6 +15,26 @@ interface ChatCompletionChunk {
   }>;
 }
 
+export type ChatMessageContent =
+  | string
+  | Array<
+      | { type: 'text'; text: string }
+      | { type: 'image_url'; image_url: { url: string; detail?: 'auto' | 'low' | 'high' } }
+    >;
+
+export interface ApiChatMessage {
+  role: 'system' | 'user' | 'assistant';
+  content: ChatMessageContent;
+}
+
+export interface StreamOptions {
+  endpointId?: string;
+  requireVision?: boolean;
+  maxTokens?: number;
+}
+
+export const DEFAULT_MAX_TOKENS = 2048;
+
 const EMPTY_METRICS = (): EndpointMetrics => ({
   latencyMs: null,
   tokensPerSecond: null,
@@ -98,15 +118,48 @@ export class ApiPool {
     return latencyMs;
   }
 
+  async fetchModels(endpoint: Pick<ApiEndpoint, 'baseUrl' | 'apiKey'>): Promise<string[]> {
+    const response = await fetch(endpointUrl(endpoint.baseUrl, 'models'), {
+      headers: endpoint.apiKey ? { Authorization: `Bearer ${endpoint.apiKey}` } : {},
+    });
+    if (!response.ok) {
+      throw new Error(`Unable to fetch models (HTTP ${response.status}): ${getErrorMessage(await response.text(), response.status)}`);
+    }
+    const payload: unknown = await response.json();
+    if (typeof payload !== 'object' || payload === null || !('data' in payload) || !Array.isArray(payload.data)) {
+      throw new Error('The endpoint returned an unexpected model list format.');
+    }
+    const models = payload.data.flatMap((item: unknown) =>
+      typeof item === 'object' && item !== null && 'id' in item && typeof item.id === 'string'
+        ? [item.id]
+        : [],
+    );
+    if (models.length === 0) throw new Error('The endpoint did not return any model IDs.');
+    return [...new Set(models)].sort((a, b) => a.localeCompare(b));
+  }
+
+  getEndpointForRole(role: ApiRole, requireVision = false): ApiEndpoint | undefined {
+    return this.endpoints.find(
+      (endpoint) =>
+        endpoint.enabled &&
+        endpoint.roles.includes(role) &&
+        (!requireVision || endpoint.supportsVision === true) &&
+        (this.metrics.get(endpoint.id)?.cooldownUntil ?? 0) <= Date.now(),
+    );
+  }
+
   streamChat(
     role: ApiRole,
-    messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>,
+    messages: ApiChatMessage[],
     signal?: AbortSignal,
+    options: StreamOptions = {},
   ): ReadableStream<string> {
     const candidates = this.endpoints.filter(
       (endpoint) =>
         endpoint.enabled &&
         endpoint.roles.includes(role) &&
+        (!options.endpointId || endpoint.id === options.endpointId) &&
+        (!options.requireVision || endpoint.supportsVision === true) &&
         (this.metrics.get(endpoint.id)?.cooldownUntil ?? 0) <= Date.now(),
     );
     if (candidates.length === 0) {
@@ -139,6 +192,10 @@ export class ApiPool {
                 model: endpoint.model,
                 messages,
                 stream: true,
+                max_tokens: Math.max(
+                  1,
+                  Math.min(128_000, Math.floor(options.maxTokens ?? endpoint.maxTokens ?? DEFAULT_MAX_TOKENS)),
+                ),
               }),
               signal,
             });
