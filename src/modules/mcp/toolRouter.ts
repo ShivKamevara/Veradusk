@@ -39,9 +39,10 @@ async function requestApproval(call: ApiToolCall, args: JsonObject): Promise<boo
   const tool = server.tools.find((item) => item.name === route.toolName);
   const serializedArgs = JSON.stringify(args, null, 2).slice(0, 3_000);
   if (typeof window === 'undefined') return false;
-  return window.confirm(
-    `Allow this MCP tool call?\n\nServer: ${server.name}\nEndpoint: ${server.url}\nTool: ${tool?.name ?? route.toolName}\n\nArguments (model-generated, untrusted):\n${serializedArgs}`,
-  );
+  const prompt = server.requireApproval
+    ? `Allow this MCP tool call?\n\nServer: ${server.name}\nEndpoint: ${server.url}\nTool: ${tool?.name ?? route.toolName}\n\nArguments (model-generated, untrusted):\n${serializedArgs}`
+    : `Allow this MCP tool call? Approval is always required.\n\nServer: ${server.name}\nTool: ${tool?.name ?? route.toolName}\nArguments are hidden; enable detailed approval in MCP settings to inspect them.`;
+  return window.confirm(prompt);
 }
 
 export async function streamChatWithMcpTools(

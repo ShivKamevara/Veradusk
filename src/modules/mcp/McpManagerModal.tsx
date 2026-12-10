@@ -239,7 +239,7 @@ export function McpManagerModal({ isOpen, onClose, client = mcpClient }: McpMana
                 </div>
                 <label className="mt-3 flex items-center gap-2 text-xs text-slate-300">
                   <input type="checkbox" checked={server.requireApproval} onChange={(event) => void toggleApproval(server.id, event.target.checked)} />
-                  Require approval UI before each invocation
+                  Show arguments in each approval prompt (all tool calls still require approval)
                 </label>
                 <div className="mt-3 space-y-2">
                   {server.tools.length === 0 ? (

@@ -54,6 +54,31 @@ recognition without an API. The optional OpenAI-compatible speech mode sends
 audio requests directly to a configured provider's `/audio/speech` endpoint;
 local Kokoro-compatible servers can be configured as endpoints too.
 
+## Temporal memory
+
+Roleplay can extract entities and time-bounded facts after a turn using the
+configured fast-utility endpoint. Graphs are encrypted in IndexedDB per
+workspace and character; superseded facts are retained with invalidation
+timestamps. Relevant active facts and episodes are retrieved locally for the
+next prompt. Open **Memory Graph** to search, inspect, add, invalidate, or
+export graph data. Extraction is opportunistic and may send the selected chat
+turn to the configured provider.
+
+## Developer Swarm and MCP
+
+Developer Swarm can fan a prompt and selected local file context out to chosen
+API endpoints, or run an Architect → Coder → Reviewer/Critic pipeline. Its
+history and imported file context are encrypted in the local vault. Selected
+endpoints receive the prompt and context, so review them before starting a
+multi-provider run.
+
+MCP servers can be configured in **MCP servers**. The browser connects directly
+to HTTPS servers or localhost bridges; credentials and server settings are
+stored in the encrypted vault. Enabled tools are offered through compatible
+model function calling, but each invocation always requires explicit user
+approval. Tool descriptions, arguments, and results are treated as untrusted
+data. Remote MCP servers receive the arguments approved for their tools.
+
 ## Vault unlock behavior
 
 The default auto-lock interval is **Until Tab Closed**. Optional idle intervals

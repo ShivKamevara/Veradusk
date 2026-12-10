@@ -45,8 +45,12 @@ export function MemoryGraphModal({
   const visibleEdges = graph?.edges.filter((edge) =>
     filter === 'active' ? edge.invalidAt === null : edge.invalidAt !== null,
   ).filter((edge) => {
-    if (!search.trim() || !results) return true;
-    return results.edges.some((item) => item.id === edge.id);
+    if (!search.trim() || !graph) return true;
+    const sourceName = graph.entities.find((entity) => entity.id === edge.sourceEntityId)?.name ?? '';
+    const targetName = graph.entities.find((entity) => entity.id === edge.targetEntityId)?.name ?? '';
+    const text = `${sourceName} ${edge.relation} ${targetName} ${edge.fact} ${edge.keywords.join(' ')}`.toLowerCase();
+    return text.includes(search.trim().toLowerCase()) ||
+      Boolean(results?.edges.some((item) => item.id === edge.id));
   }) ?? [];
   const graphNodes = graph?.entities.filter((entity) =>
     visibleEdges.some((edge) => edge.sourceEntityId === entity.id || edge.targetEntityId === entity.id),
