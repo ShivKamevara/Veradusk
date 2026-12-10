@@ -23,9 +23,19 @@ interface VaultDatabase extends DBSchema {
   };
   metadata: {
     key: string;
-    value: string;
+    value: string | CryptoKey;
   };
 }
+
+export interface VaultSettings {
+  idleTimeoutMs: number;
+  rememberOnDevice: boolean;
+}
+
+const IDLE_TIMEOUT_KEY = 'idle-timeout-ms';
+const REMEMBER_DEVICE_KEY = 'remember-on-device';
+const DEVICE_CRYPTO_KEY = 'device-crypto-key';
+const ALLOWED_IDLE_TIMEOUTS = new Set([0, 15 * 60_000, 60 * 60_000, 4 * 60 * 60_000]);
 
 const bundleSchema = z.object({
   format: z.literal('veradusk-portable-save'),
@@ -114,6 +124,7 @@ async function decryptBytes(key: CryptoKey, iv: string, ciphertext: string): Pro
 class CryptoVault {
   private databasePromise: Promise<IDBPDatabase<VaultDatabase>> | undefined;
   private key: CryptoKey | undefined;
+  private readonly activeOperations = new Map<string, number>();
 
   private database(): Promise<IDBPDatabase<VaultDatabase>> {
     this.databasePromise ??= openDB<VaultDatabase>(DATABASE_NAME, DATABASE_VERSION, {
@@ -128,6 +139,68 @@ class CryptoVault {
   async isInitialized(): Promise<boolean> {
     const database = await this.database();
     return (await database.get('metadata', 'salt')) !== undefined;
+  }
+
+  async getSettings(): Promise<VaultSettings> {
+    const database = await this.database();
+    const [idleTimeout, rememberOnDevice] = await Promise.all([
+      database.get('metadata', IDLE_TIMEOUT_KEY),
+      database.get('metadata', REMEMBER_DEVICE_KEY),
+    ]);
+    return {
+      idleTimeoutMs:
+        typeof idleTimeout === 'string' && ALLOWED_IDLE_TIMEOUTS.has(Number(idleTimeout))
+          ? Number(idleTimeout)
+          : 0,
+      rememberOnDevice: rememberOnDevice === 'true',
+    };
+  }
+
+  async setIdleTimeout(timeoutMs: number): Promise<void> {
+    if (!ALLOWED_IDLE_TIMEOUTS.has(timeoutMs)) {
+      throw new Error('Choose a supported vault auto-lock interval.');
+    }
+    const database = await this.database();
+    await database.put('metadata', String(timeoutMs), IDLE_TIMEOUT_KEY);
+  }
+
+  async setRememberOnDevice(enabled: boolean): Promise<void> {
+    const key = this.requireKey();
+    const database = await this.database();
+    const transaction = database.transaction('metadata', 'readwrite');
+    const metadata = transaction.objectStore('metadata');
+    if (enabled) {
+      await metadata.put(key, DEVICE_CRYPTO_KEY);
+      await metadata.put('true', REMEMBER_DEVICE_KEY);
+    } else {
+      await metadata.delete(DEVICE_CRYPTO_KEY);
+      await metadata.put('false', REMEMBER_DEVICE_KEY);
+    }
+    await transaction.done;
+  }
+
+  async tryUnlockRemembered(): Promise<boolean> {
+    const database = await this.database();
+    const [enabled, storedKey, encodedVerifier] = await Promise.all([
+      database.get('metadata', REMEMBER_DEVICE_KEY),
+      database.get('metadata', DEVICE_CRYPTO_KEY),
+      database.get('metadata', 'verifier'),
+    ]);
+    if (enabled !== 'true' || !storedKey || typeof storedKey === 'string' || typeof encodedVerifier !== 'string') {
+      return false;
+    }
+    try {
+      const verifier = JSON.parse(encodedVerifier) as EncryptedRecord;
+      const plaintext = await decryptBytes(storedKey, verifier.iv, verifier.ciphertext);
+      if (decoder.decode(plaintext) !== 'veradusk-vault-ok') {
+        throw new Error('The saved device key did not validate.');
+      }
+      this.key = storedKey;
+      return true;
+    } catch {
+      await this.clearRememberedKey();
+      return false;
+    }
   }
 
   async create(passphrase: string): Promise<void> {
@@ -156,7 +229,7 @@ class CryptoVault {
     const database = await this.database();
     const encodedSalt = await database.get('metadata', 'salt');
     const encodedVerifier = await database.get('metadata', 'verifier');
-    if (!encodedSalt || !encodedVerifier) {
+    if (typeof encodedSalt !== 'string' || typeof encodedVerifier !== 'string') {
       throw new Error('No local vault exists yet.');
     }
     const salt = base64ToBytes(encodedSalt);
@@ -175,6 +248,65 @@ class CryptoVault {
 
   lock(): void {
     this.key = undefined;
+  }
+
+  async lockAndForgetDevice(): Promise<void> {
+    this.lock();
+    await this.clearRememberedKey();
+    this.activeOperations.clear();
+  }
+
+  setActivity(operation: string, active: boolean): void {
+    const count = this.activeOperations.get(operation) ?? 0;
+    if (active) this.activeOperations.set(operation, count + 1);
+    else if (count <= 1) this.activeOperations.delete(operation);
+    else this.activeOperations.set(operation, count - 1);
+  }
+
+  startAutoLock(timeoutMs: number, onLock: () => void, onError?: (error: Error) => void): () => void {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let disposed = false;
+    const clearTimer = () => {
+      if (timer !== undefined) clearTimeout(timer);
+      timer = undefined;
+    };
+    const schedule = () => {
+      clearTimer();
+      if (disposed || timeoutMs === 0) return;
+      timer = setTimeout(() => {
+        if (this.activeOperations.size > 0) {
+          schedule();
+          return;
+        }
+        disposed = true;
+        removeListeners();
+        void this.lockAndForgetDevice().then(onLock).catch((error: unknown) => {
+          this.lock();
+          onError?.(error instanceof Error ? error : new Error('Unable to clear remembered device unlock.'));
+          onLock();
+        });
+      }, timeoutMs);
+    };
+    const onActivity = () => schedule();
+    const onVisibilityChange = () => schedule();
+    const removeListeners = () => {
+      window.removeEventListener('keydown', onActivity);
+      window.removeEventListener('pointerdown', onActivity);
+      window.removeEventListener('scroll', onActivity, true);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+    if (timeoutMs > 0) {
+      window.addEventListener('keydown', onActivity);
+      window.addEventListener('pointerdown', onActivity);
+      window.addEventListener('scroll', onActivity, true);
+      document.addEventListener('visibilitychange', onVisibilityChange);
+      schedule();
+    }
+    return () => {
+      disposed = true;
+      clearTimer();
+      removeListeners();
+    };
   }
 
   async set<T>(id: string, value: T): Promise<void> {
@@ -254,6 +386,17 @@ class CryptoVault {
   private requireKey(): CryptoKey {
     if (!this.key) throw new Error('Unlock the local vault to access encrypted data.');
     return this.key;
+  }
+
+  private async clearRememberedKey(): Promise<void> {
+    const database = await this.database();
+    const transaction = database.transaction('metadata', 'readwrite');
+    const metadata = transaction.objectStore('metadata');
+    await Promise.all([
+      metadata.delete(DEVICE_CRYPTO_KEY),
+      metadata.put('false', REMEMBER_DEVICE_KEY),
+      transaction.done,
+    ]);
   }
 
   private validatePassphrase(passphrase: string): void {

@@ -1,4 +1,5 @@
 import type { ApiEndpoint, ApiRole } from '../types';
+import { cryptoVault } from './cryptoVault';
 
 export interface EndpointMetrics {
   latencyMs: number | null;
@@ -172,78 +173,83 @@ export class ApiPool {
 
     return new ReadableStream<string>({
       start: async (controller) => {
-        const failures: string[] = [];
-        for (const endpoint of candidates) {
-          if (signal?.aborted) {
-            controller.error(new DOMException('The request was cancelled.', 'AbortError'));
-            return;
-          }
-          const startedAt = performance.now();
-          const metrics = this.metrics.get(endpoint.id) ?? EMPTY_METRICS();
-          let responseStarted = false;
-          try {
-            const response = await fetch(endpointUrl(endpoint.baseUrl, 'chat/completions'), {
-              method: 'POST',
-              headers: {
-                'Content-Type': 'application/json',
-                ...(endpoint.apiKey ? { Authorization: `Bearer ${endpoint.apiKey}` } : {}),
-              },
-              body: JSON.stringify({
-                model: endpoint.model,
-                messages,
-                stream: true,
-                max_tokens: Math.max(
-                  1,
-                  Math.min(128_000, Math.floor(options.maxTokens ?? endpoint.maxTokens ?? DEFAULT_MAX_TOKENS)),
-                ),
-              }),
-              signal,
-            });
-            metrics.latencyMs = Math.round(performance.now() - startedAt);
-            metrics.lastCheckedAt = new Date().toISOString();
-            if (response.status === 429) {
-              const duration = cooldownMilliseconds(response);
-              metrics.cooldownUntil = Date.now() + duration;
-              metrics.lastError = `Rate limited; cooling down for ${Math.ceil(duration / 1_000)}s.`;
-              this.metrics.set(endpoint.id, metrics);
-              failures.push(`${endpoint.name}: ${metrics.lastError}`);
-              continue;
-            }
-            if (!response.ok) {
-              const message = getErrorMessage(await response.text(), response.status);
-              metrics.lastError = `HTTP ${response.status}: ${message}`;
-              this.metrics.set(endpoint.id, metrics);
-              failures.push(`${endpoint.name}: ${metrics.lastError}`);
-              continue;
-            }
-            if (!response.body) {
-              metrics.lastError = 'The endpoint returned an empty response body.';
-              this.metrics.set(endpoint.id, metrics);
-              failures.push(`${endpoint.name}: ${metrics.lastError}`);
-              continue;
-            }
-            responseStarted = true;
-            await this.readEventStream(response.body, controller, metrics, startedAt, signal);
-            metrics.lastError = null;
-            metrics.cooldownUntil = null;
-            this.metrics.set(endpoint.id, metrics);
-            controller.close();
-            return;
-          } catch (error) {
+        cryptoVault.setActivity('ai-stream', true);
+        try {
+          const failures: string[] = [];
+          for (const endpoint of candidates) {
             if (signal?.aborted) {
               controller.error(new DOMException('The request was cancelled.', 'AbortError'));
               return;
             }
-            metrics.lastError = error instanceof Error ? error.message : 'Network request failed.';
-            this.metrics.set(endpoint.id, metrics);
-            if (responseStarted) {
-              controller.error(error);
+            const startedAt = performance.now();
+            const metrics = this.metrics.get(endpoint.id) ?? EMPTY_METRICS();
+            let responseStarted = false;
+            try {
+              const response = await fetch(endpointUrl(endpoint.baseUrl, 'chat/completions'), {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  ...(endpoint.apiKey ? { Authorization: `Bearer ${endpoint.apiKey}` } : {}),
+                },
+                body: JSON.stringify({
+                  model: endpoint.model,
+                  messages,
+                  stream: true,
+                  max_tokens: Math.max(
+                    1,
+                    Math.min(128_000, Math.floor(options.maxTokens ?? endpoint.maxTokens ?? DEFAULT_MAX_TOKENS)),
+                  ),
+                }),
+                signal,
+              });
+              metrics.latencyMs = Math.round(performance.now() - startedAt);
+              metrics.lastCheckedAt = new Date().toISOString();
+              if (response.status === 429) {
+                const duration = cooldownMilliseconds(response);
+                metrics.cooldownUntil = Date.now() + duration;
+                metrics.lastError = `Rate limited; cooling down for ${Math.ceil(duration / 1_000)}s.`;
+                this.metrics.set(endpoint.id, metrics);
+                failures.push(`${endpoint.name}: ${metrics.lastError}`);
+                continue;
+              }
+              if (!response.ok) {
+                const message = getErrorMessage(await response.text(), response.status);
+                metrics.lastError = `HTTP ${response.status}: ${message}`;
+                this.metrics.set(endpoint.id, metrics);
+                failures.push(`${endpoint.name}: ${metrics.lastError}`);
+                continue;
+              }
+              if (!response.body) {
+                metrics.lastError = 'The endpoint returned an empty response body.';
+                this.metrics.set(endpoint.id, metrics);
+                failures.push(`${endpoint.name}: ${metrics.lastError}`);
+                continue;
+              }
+              responseStarted = true;
+              await this.readEventStream(response.body, controller, metrics, startedAt, signal);
+              metrics.lastError = null;
+              metrics.cooldownUntil = null;
+              this.metrics.set(endpoint.id, metrics);
+              controller.close();
               return;
+            } catch (error) {
+              if (signal?.aborted) {
+                controller.error(new DOMException('The request was cancelled.', 'AbortError'));
+                return;
+              }
+              metrics.lastError = error instanceof Error ? error.message : 'Network request failed.';
+              this.metrics.set(endpoint.id, metrics);
+              if (responseStarted) {
+                controller.error(error);
+                return;
+              }
+              failures.push(`${endpoint.name}: ${metrics.lastError}`);
             }
-            failures.push(`${endpoint.name}: ${metrics.lastError}`);
           }
+          controller.error(new Error(`All configured endpoints failed. ${failures.join(' | ')}`));
+        } finally {
+          cryptoVault.setActivity('ai-stream', false);
         }
-        controller.error(new Error(`All configured endpoints failed. ${failures.join(' | ')}`));
       },
     });
   }

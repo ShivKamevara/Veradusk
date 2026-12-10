@@ -54,6 +54,17 @@ recognition without an API. The optional OpenAI-compatible speech mode sends
 audio requests directly to a configured provider's `/audio/speech` endpoint;
 local Kokoro-compatible servers can be configured as endpoints too.
 
+## Vault unlock behavior
+
+The default auto-lock interval is **Until Tab Closed**. Optional idle intervals
+are available in Vault settings; interaction resets the timer, and an active
+model stream or speech playback prevents idle locking. On a personal device,
+**Keep unlocked on this personal device** stores a non-extractable Web Crypto
+key in IndexedDB so the tab can unlock after reload without retaining the
+passphrase. Vault contents remain encrypted, but anyone using that browser
+profile can then access them. **Lock Vault Now** clears this remembered key and
+locks the current vault.
+
 ## Support
 
 If you find Veradusk useful, you can optionally support development via

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bot,
   Boxes,
@@ -21,8 +21,9 @@ import {
 import { AgeGateModal, hasAcceptedAgeGate } from './components/AgeGateModal';
 import { ApiVaultModal } from './components/ApiVaultModal';
 import { ProfileModal } from './components/ProfileModal';
+import { VaultSettingsModal } from './components/VaultSettingsModal';
 import { apiPool } from './core/apiPool';
-import { cryptoVault } from './core/cryptoVault';
+import { cryptoVault, type VaultSettings } from './core/cryptoVault';
 import { CharacterStudioModal } from './modules/characterStudio/CharacterStudioModal';
 import { createCharacterCard } from './modules/characterStudio/cardCodec';
 import { RoleplayWorkspace } from './modules/roleplay/RoleplayWorkspace';
@@ -81,10 +82,12 @@ export default function App() {
   const [vaultPassword, setVaultPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [accessingVault, setAccessingVault] = useState(false);
+  const [vaultSettings, setVaultSettings] = useState<VaultSettings>({ idleTimeoutMs: 0, rememberOnDevice: false });
   const [mode, setMode] = useState<WorkspaceMode>('roleplay');
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [apiModalOpen, setApiModalOpen] = useState(false);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [vaultSettingsOpen, setVaultSettingsOpen] = useState(false);
   const [characterStudioOpen, setCharacterStudioOpen] = useState(false);
   const [studioCharacter, setStudioCharacter] = useState<CharacterCardV2>(createCharacterCard());
   const [endpoints, setEndpoints] = useState<ApiEndpoint[]>([]);
@@ -100,18 +103,52 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
-    void cryptoVault.isInitialized()
-      .then((initialized) => {
-        if (active) setVaultState(initialized ? 'locked' : 'new');
-      })
-      .catch((error: unknown) => {
+    void (async () => {
+      try {
+        const [initialized, settings] = await Promise.all([
+          cryptoVault.isInitialized(),
+          cryptoVault.getSettings(),
+        ]);
+        if (!active) return;
+        setVaultSettings(settings);
+        if (!initialized) {
+          setVaultState('new');
+          return;
+        }
+        if (settings.rememberOnDevice && await cryptoVault.tryUnlockRemembered()) {
+          await loadVaultData();
+          if (active) setVaultState('unlocked');
+          return;
+        }
+        if (active) setVaultState('locked');
+      } catch (error: unknown) {
         if (active) {
           setVaultState('error');
           setVaultError(error instanceof Error ? error.message : 'Unable to access browser storage.');
         }
-      });
+      }
+    })();
     return () => { active = false; };
   }, []);
+
+  const clearVaultSession = useCallback(() => {
+    setVaultState('locked');
+    setMessages([]);
+    setEndpoints([]);
+    setCharacters([]);
+    setProfile(createDefaultProfile());
+    setVaultSettings((current) => ({ ...current, rememberOnDevice: false }));
+    apiPool.configure([]);
+  }, []);
+
+  useEffect(() => {
+    if (vaultState !== 'unlocked') return;
+    return cryptoVault.startAutoLock(
+      vaultSettings.idleTimeoutMs,
+      clearVaultSession,
+      (error) => setVaultError(`Vault locked, but remembered device access could not be cleared: ${error.message}`),
+    );
+  }, [vaultSettings.idleTimeoutMs, vaultState, clearVaultSession]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -145,6 +182,7 @@ export default function App() {
     try {
       if (vaultState === 'new') await cryptoVault.create(vaultPassword);
       else await cryptoVault.unlock(vaultPassword);
+      await cryptoVault.setRememberOnDevice(vaultSettings.rememberOnDevice);
       await loadVaultData();
       setVaultPassword('');
       setConfirmPassword('');
@@ -166,6 +204,16 @@ export default function App() {
   async function saveProfile(nextProfile: LocalUserProfile) {
     await cryptoVault.set('local-profile', nextProfile);
     setProfile(nextProfile);
+  }
+
+  async function setIdleTimeout(timeoutMs: number) {
+    await cryptoVault.setIdleTimeout(timeoutMs);
+    setVaultSettings((current) => ({ ...current, idleTimeoutMs: timeoutMs }));
+  }
+
+  async function setRememberOnDevice(enabled: boolean) {
+    await cryptoVault.setRememberOnDevice(enabled);
+    setVaultSettings((current) => ({ ...current, rememberOnDevice: enabled }));
   }
 
   async function saveCharacters(character: CharacterCardV2, relatedCharacters: CharacterCardV2[] = []) {
@@ -259,14 +307,15 @@ export default function App() {
     }
   }
 
-  function lockVault() {
-    cryptoVault.lock();
-    setVaultState('locked');
-    setMessages([]);
-    setEndpoints([]);
-    setCharacters([]);
-    setProfile(createDefaultProfile());
-    apiPool.configure([]);
+  async function lockVault() {
+    try {
+      await cryptoVault.lockAndForgetDevice();
+    } catch (error) {
+      cryptoVault.lock();
+      setVaultError(`Vault locked, but remembered device access could not be cleared: ${error instanceof Error ? error.message : 'storage error'}`);
+    } finally {
+      clearVaultSession();
+    }
   }
 
   const currentMode = modeCopy[mode];
@@ -310,6 +359,10 @@ export default function App() {
               {isNewVault && <label className="block text-xs text-slate-400">Confirm passphrase
                 <input type="password" autoComplete="new-password" value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} className="mt-1 w-full rounded-lg border border-line bg-ink px-3 py-3 text-sm text-white" minLength={8} required />
               </label>}
+              <label className="flex items-start gap-2 rounded-lg border border-line bg-ink/50 p-3 text-xs text-slate-300">
+                <input type="checkbox" checked={vaultSettings.rememberOnDevice} onChange={(event) => setVaultSettings((current) => ({ ...current, rememberOnDevice: event.target.checked }))} className="mt-0.5 accent-violet-400" />
+                <span><span className="block font-medium text-white">Keep unlocked on this personal device</span><span className="mt-1 block leading-5 text-slate-500">Stores a non-extractable key in this browser to skip the passphrase after reload. Anyone with access to this browser profile can open the vault.</span></span>
+              </label>
               <p aria-live="polite" className="text-sm text-rose-300">{vaultError}</p>
               <button type="submit" disabled={accessingVault} className="w-full rounded-lg bg-accent px-4 py-3 text-sm font-semibold text-ink hover:bg-violet-300 disabled:opacity-50">
                 {accessingVault ? 'Opening encrypted vault…' : isNewVault ? 'Encrypt and create vault' : 'Unlock vault'}
@@ -349,6 +402,8 @@ export default function App() {
             <p className="px-3 text-[10px] font-semibold uppercase tracking-[0.18em] text-slate-600">Local resources</p>
             <button type="button" onClick={() => setApiModalOpen(true)} className="mt-2 flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-slate-400 hover:bg-white/5 hover:text-white"><KeyRound size={17} />API vault <span className="ml-auto text-xs text-slate-600">{endpoints.length}</span></button>
             <button type="button" onClick={() => setProfileModalOpen(true)} className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-slate-400 hover:bg-white/5 hover:text-white"><UserRound size={17} />User profile</button>
+            <button type="button" onClick={() => setVaultSettingsOpen(true)} className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-slate-400 hover:bg-white/5 hover:text-white"><ShieldCheck size={17} />Vault settings</button>
+            <button type="button" onClick={() => void lockVault()} className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-rose-300 hover:bg-rose-400/5"><LockKeyhole size={17} />Lock Vault Now</button>
           </div>
           <div className="mt-auto space-y-4 border-t border-line p-4">
             <iframe title="Optional local banner slot" sandbox="" srcDoc="<html><body style='margin:0;background:#11151f;color:#64748b;font:11px system-ui;padding:9px;text-align:center'>Optional banner slot · no remote content loaded</body></html>" className="h-10 w-full rounded-md border border-line bg-panel" />
@@ -372,7 +427,7 @@ export default function App() {
           <div className="flex shrink-0 items-center gap-2">
             <button type="button" onClick={() => setApiModalOpen(true)} title="Manage API endpoints" className="rounded-lg border border-line p-2 text-slate-400 hover:border-accent/50 hover:text-white"><Settings2 size={17} /></button>
             <button type="button" onClick={() => setProfileModalOpen(true)} title="Edit local profile" className="rounded-lg border border-line p-2 text-slate-400 hover:border-accent/50 hover:text-white"><UserRound size={17} /></button>
-            <button type="button" onClick={lockVault} title="Lock vault" className="rounded-lg border border-line p-2 text-slate-400 hover:border-rose-400/50 hover:text-rose-200"><LockKeyhole size={17} /></button>
+            <button type="button" onClick={() => void lockVault()} title="Lock vault now" className="rounded-lg border border-line p-2 text-slate-400 hover:border-rose-400/50 hover:text-rose-200"><LockKeyhole size={17} /></button>
           </div>
         </header>
 
@@ -464,6 +519,14 @@ export default function App() {
         onSave={saveProfile}
         onExport={(passphrase) => cryptoVault.exportBundle(passphrase)}
         onImport={importBundle}
+      />
+      <VaultSettingsModal
+        isOpen={vaultSettingsOpen}
+        settings={vaultSettings}
+        onClose={() => setVaultSettingsOpen(false)}
+        onSetIdleTimeout={setIdleTimeout}
+        onSetRememberOnDevice={setRememberOnDevice}
+        onLockNow={lockVault}
       />
       <CharacterStudioModal
         isOpen={characterStudioOpen}
