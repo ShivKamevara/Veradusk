@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import type { CharacterBook, CharacterBookEntry, CharacterCardV2 } from '../../types';
 
-const cardSchema = z.object({
+export const CharacterCardV2Schema = z.object({
   spec: z.literal('chara_card_v2'),
   spec_version: z.literal('2.0'),
   data: z.object({
@@ -47,12 +47,109 @@ const cardSchema = z.object({
   }).passthrough(),
 }).passthrough();
 
+type JsonRecord = Record<string, unknown>;
+
+function isRecord(value: unknown): value is JsonRecord {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function flattenReadableString(value: unknown): string {
+  if (typeof value === 'string') return value;
+  if (value === null || value === undefined) return '';
+  if (Array.isArray(value)) {
+    return value.map(flattenReadableString).filter(Boolean).join('\n');
+  }
+  if (isRecord(value)) {
+    return Object.entries(value)
+      .map(([key, item]) => {
+        const flattened = flattenReadableString(item);
+        return flattened ? `${key}: ${flattened}` : '';
+      })
+      .filter(Boolean)
+      .join('\n');
+  }
+  return String(value);
+}
+
+function normalizeStringArray(value: unknown): string[] {
+  const values = Array.isArray(value) ? value : typeof value === 'string' ? [value] : [];
+  return values.map(flattenReadableString).filter((item) => item.length > 0);
+}
+
+function normalizeBookEntry(value: unknown, index: number): JsonRecord {
+  const entry = isRecord(value) ? value : {};
+  const keys = Array.isArray(entry.keys)
+    ? entry.keys
+    : Array.isArray(entry.keywords)
+      ? entry.keywords
+      : typeof entry.keys === 'string'
+        ? entry.keys.split(',').map((item) => item.trim()).filter(Boolean)
+        : [];
+  return {
+    ...entry,
+    keys: normalizeStringArray(keys),
+    content: flattenReadableString(entry.content ?? ''),
+    enabled: typeof entry.enabled === 'boolean' ? entry.enabled : true,
+    insertion_order: typeof entry.insertion_order === 'number' && Number.isFinite(entry.insertion_order)
+      ? entry.insertion_order
+      : index,
+    case_sensitive: typeof entry.case_sensitive === 'boolean' ? entry.case_sensitive : false,
+    secondary_keys: normalizeStringArray(entry.secondary_keys),
+    extensions: isRecord(entry.extensions) ? entry.extensions : {},
+  };
+}
+
+export function normalizeRawCardPayload(value: unknown): unknown {
+  if (!isRecord(value)) return value;
+  let root = value;
+  for (let depth = 0; depth < 3; depth += 1) {
+    const wrapped = isRecord(root.card) ? root.card : isRecord(root.character) ? root.character : undefined;
+    if (!wrapped) break;
+    root = wrapped;
+  }
+
+  const data = isRecord(root.data) ? { ...root.data } : {
+    ...Object.fromEntries(
+      ['name', 'description', 'personality', 'scenario', 'first_mes', 'mes_example', 'character_book']
+        .filter((key) => key in root)
+        .map((key) => [key, root[key]]),
+    ),
+  };
+
+  for (const field of ['description', 'personality', 'scenario', 'first_mes', 'mes_example', 'creator_notes'] as const) {
+    data[field] = flattenReadableString(data[field] ?? '');
+  }
+  if ('name' in data) {
+    data.name = flattenReadableString(data.name);
+  }
+
+  data.alternate_greetings = normalizeStringArray(data.alternate_greetings);
+  data.tags = normalizeStringArray(data.tags);
+  data.extensions = isRecord(data.extensions) ? data.extensions : {};
+
+  if (data.character_book !== undefined) {
+    const book = isRecord(data.character_book) ? { ...data.character_book } : {};
+    const entries = Array.isArray(book.entries) ? book.entries : [];
+    book.entries = entries.map(normalizeBookEntry);
+    book.extensions = isRecord(book.extensions) ? book.extensions : {};
+    data.character_book = book;
+  }
+
+  return {
+    ...root,
+    spec: 'chara_card_v2',
+    spec_version: '2.0',
+    data,
+  };
+}
+
 const PNG_SIGNATURE = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
 
 export function parseCharacterCard(value: unknown): CharacterCardV2 {
-  const parsed = cardSchema.safeParse(value);
+  const normalized = normalizeRawCardPayload(value);
+  const parsed = CharacterCardV2Schema.safeParse(normalized);
   if (!parsed.success) {
     throw new Error(`Invalid Character Card V2: ${parsed.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`).join('; ')}`);
   }

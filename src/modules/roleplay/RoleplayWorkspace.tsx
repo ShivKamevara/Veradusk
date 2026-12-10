@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { AudioLines, Mic, MicOff, Pencil, Plus, Radio, Send, Sparkles, Volume2, VolumeX, WandSparkles } from 'lucide-react';
+import { AudioLines, Brain, Mic, MicOff, Pencil, Plus, Radio, Send, Sparkles, Volume2, VolumeX, WandSparkles } from 'lucide-react';
 import { apiPool } from '../../core/apiPool';
 import { cryptoVault } from '../../core/cryptoVault';
 import type { ChatMessage, CharacterCardV2, LocalUserProfile } from '../../types';
+import { enqueueMemoryExtraction, getMemoryContext } from '../memory';
+import { streamChatWithMcpTools } from '../mcp';
 import { buildNarratorBeatPrompt, DirectorEngine } from './directorEngine';
 import { type VoiceMode, voiceEngine } from './voiceEngine';
 
@@ -10,6 +12,7 @@ interface RoleplayWorkspaceProps {
   characters: CharacterCardV2[];
   profile: LocalUserProfile;
   onOpenStudio: (character: CharacterCardV2) => void;
+  onOpenMemory: (characterId: string, characterName: string) => void;
   onSaveCharacter: (character: CharacterCardV2) => Promise<void>;
 }
 
@@ -20,6 +23,19 @@ function getCharacterId(character: CharacterCardV2): string {
 
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function stripSpeakerPrefix(text: string, charName: string, multiCharacter: boolean): string {
+  if (!charName.trim()) return text;
+  const escapedName = escapeRegExp(charName);
+  const prefix = `\\[?${escapedName}\\]?\\s*:\\s*`;
+  if (!multiCharacter) {
+    return text.replace(new RegExp(`^[\\t ]*(?:${prefix})+`, 'gim'), '').trimStart();
+  }
+  return text.replace(
+    new RegExp(`(^|\\n[\\t ]*)(?:${prefix}){2,}`, 'gim'),
+    (_match, paragraphStart: string) => `${paragraphStart}[${charName}]: `,
+  );
 }
 
 function scrubName(text: string, name: string, replacement: string): string {
@@ -44,7 +60,7 @@ function loreForTurn(characters: CharacterCardV2[], text: string): string {
   return [...matched.values()].join('\n');
 }
 
-function characterInstructions(character: CharacterCardV2, lore: string, profile: LocalUserProfile): string {
+function characterInstructions(character: CharacterCardV2, lore: string, memory: string, profile: LocalUserProfile): string {
   return [
     `You are roleplaying ${character.data.name}. Stay within this character's point of view and do not speak for the user.`,
     `Description: ${character.data.description}`,
@@ -54,6 +70,8 @@ function characterInstructions(character: CharacterCardV2, lore: string, profile
     `Character examples: ${character.data.mes_example}`,
     profile.persona ? `The user's persona ({{user}}): ${profile.persona}` : '',
     lore ? `Relevant keyword lore (use only when applicable):\n${lore}` : '',
+    memory ? `Relevant long-term memory (use only when applicable; active facts and episodes):\n${memory}` : '',
+    'Write your response directly in character without prefixing your own name or `[CharacterName]:` at the start of paragraphs.',
     'Write a natural in-character continuation. Do not repeat earlier dialogue. Do not invent facts that contradict the card.',
   ].filter(Boolean).join('\n\n');
 }
@@ -63,7 +81,7 @@ function transcriptMessages(messages: ChatMessage[]): Array<{ role: 'user' | 'as
     .map((message) => ({
       role: message.role,
       content: message.role === 'assistant' && message.characterName
-        ? `[${message.kind === 'narrator' ? 'Narrator' : message.characterName}]: ${message.content}`
+        ? `[${message.kind === 'narrator' ? 'Narrator' : message.characterName}]: ${stripSpeakerPrefix(message.content, message.characterName, false)}`
         : message.content,
     }));
 }
@@ -76,7 +94,7 @@ function voiceForCharacter(name: string) {
   };
 }
 
-export function RoleplayWorkspace({ characters, profile, onOpenStudio, onSaveCharacter }: RoleplayWorkspaceProps) {
+export function RoleplayWorkspace({ characters, profile, onOpenStudio, onOpenMemory, onSaveCharacter }: RoleplayWorkspaceProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [draft, setDraft] = useState('');
@@ -104,7 +122,19 @@ export function RoleplayWorkspace({ characters, profile, onOpenStudio, onSaveCha
     let active = true;
     void cryptoVault.get<ChatMessage[]>('roleplay:main')
       .then((saved) => {
-        if (active && saved) updateMessages(saved);
+        if (active && saved) {
+          const cleaned = saved.map((message) => (
+            message.role === 'assistant' && message.characterName
+              ? { ...message, content: stripSpeakerPrefix(message.content, message.characterName, true) }
+              : message
+          ));
+          updateMessages(cleaned);
+          if (cleaned.some((message, index) => message.content !== saved[index].content)) {
+            void cryptoVault.set('roleplay:main', cleaned).catch((saveError: unknown) => {
+              if (active) setError(saveError instanceof Error ? saveError.message : 'Unable to save cleaned roleplay history.');
+            });
+          }
+        }
       })
       .catch((loadError: unknown) => {
         if (active) setError(loadError instanceof Error ? loadError.message : 'Unable to load encrypted roleplay history.');
@@ -150,6 +180,7 @@ export function RoleplayWorkspace({ characters, profile, onOpenStudio, onSaveCha
     current: ChatMessage[],
   ): Promise<ChatMessage[]> {
     const lore = loreForTurn(selectedCharacters, `${prompt}\n${current.slice(-8).map((message) => message.content).join('\n')}`);
+    const memory = await getMemoryContext('roleplay', getCharacterId(character), `${prompt}\n${current.slice(-8).map((message) => message.content).join('\n')}`);
     const responseMessage: ChatMessage = {
       id: crypto.randomUUID(),
       role: 'assistant',
@@ -162,31 +193,31 @@ export function RoleplayWorkspace({ characters, profile, onOpenStudio, onSaveCha
     let next = [...current, responseMessage];
     updateMessages(next);
     const input = [
-      { role: 'system' as const, content: characterInstructions(character, lore, profile) },
+      { role: 'system' as const, content: characterInstructions(character, lore, memory.context, profile) },
       ...transcriptMessages(current.slice(-16)),
     ];
-    const reader = apiPool.streamChat('creative', input).getReader();
     let response = '';
     try {
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        response += value;
-        next = next.map((message) => message.id === responseMessage.id ? { ...message, content: response } : message);
-        updateMessages(next);
-      }
+      response = await streamChatWithMcpTools('creative', input, {
+        onText: (text) => {
+          response = text;
+          next = next.map((message) => message.id === responseMessage.id
+            ? { ...message, content: stripSpeakerPrefix(response, character.data.name, selectedCharacters.length > 1) }
+            : message);
+          updateMessages(next);
+        },
+      });
     } catch (error) {
       const detail = error instanceof Error ? error.message : 'The model request failed.';
       next = next.map((message) => message.id === responseMessage.id
-        ? { ...message, content: response.trim() || `Request failed: ${detail}` }
+        ? { ...message, content: response.trim() ? stripSpeakerPrefix(response, character.data.name, selectedCharacters.length > 1) : `Request failed: ${detail}` }
         : message);
       updateMessages(next);
       throw error;
-    } finally {
-      reader.releaseLock();
     }
-    if (!response.trim()) throw new Error(`${character.data.name} returned an empty response.`);
-    next = next.map((message) => message.id === responseMessage.id ? { ...message, content: response.trim() } : message);
+    response = stripSpeakerPrefix(response.trim(), character.data.name, selectedCharacters.length > 1);
+    if (!response) throw new Error(`${character.data.name} returned an empty response.`);
+    next = next.map((message) => message.id === responseMessage.id ? { ...message, content: response } : message);
     updateMessages(next);
     const assessment = director.current.assess({ ...responseMessage, content: response }, next.slice(-8));
     if (assessment.shouldNarrate) {
@@ -256,11 +287,30 @@ export function RoleplayWorkspace({ characters, profile, onOpenStudio, onSaveCha
       content: prompt,
       createdAt: new Date().toISOString(),
     }];
+    const turnUserMessage = next[next.length - 1];
     updateMessages(next);
     try {
       await cryptoVault.set('roleplay:main', next);
       for (const character of selectedCharacters) {
         next = await streamCharacterReply(character, prompt, next);
+      }
+      const turnStart = next.findIndex((message) => message.id === turnUserMessage.id);
+      const turnMessages = turnStart >= 0 ? next.slice(turnStart) : next.slice(-selectedCharacters.length - 1);
+      for (const character of selectedCharacters) {
+        const characterMessages = turnMessages.filter((message) =>
+          message.role === 'user' || message.characterId === getCharacterId(character),
+        );
+        enqueueMemoryExtraction(characterMessages.map((message) => ({
+          role: message.role,
+          content: message.content,
+          messageId: message.id,
+          createdAt: message.createdAt,
+          kind: message.kind,
+        })), {
+          workspaceId: 'roleplay',
+          characterId: getCharacterId(character),
+          onError: (extractError) => setError(`Memory extraction failed: ${extractError.message}`),
+        });
       }
       if (voiceEnabled && next.length > 0) {
         const lastReply = [...next].reverse().find((message) => message.role === 'assistant' && message.kind !== 'narrator');
@@ -379,6 +429,12 @@ export function RoleplayWorkspace({ characters, profile, onOpenStudio, onSaveCha
         <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2 text-sm font-medium text-slate-200"><Radio size={16} className="text-accent" />Roleplay room</div>
           <div className="flex flex-wrap items-center gap-2">
+            <button type="button" disabled={!selectedCharacters[0]} onClick={() => {
+              const character = selectedCharacters[0];
+              if (character) onOpenMemory(getCharacterId(character), character.data.name);
+            }} className="inline-flex items-center gap-1.5 rounded-lg border border-line px-2.5 py-1.5 text-xs text-slate-300 hover:border-accent/40 disabled:opacity-40">
+              <Brain size={14} />Memory Graph
+            </button>
             <label className="flex items-center gap-2 rounded-lg border border-line px-2.5 py-1.5 text-xs text-slate-300">
               <input type="checkbox" checked={voiceEnabled} onChange={(event) => setVoiceEnabled(event.target.checked)} className="accent-violet-400" />
               Voice replies

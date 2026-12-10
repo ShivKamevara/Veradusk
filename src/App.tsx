@@ -2,17 +2,18 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bot,
   Boxes,
+  Brain,
   ChevronLeft,
   ChevronRight,
   Code2,
   Coffee,
-  Cpu,
   KeyRound,
   LockKeyhole,
   MessageSquareText,
   PanelLeftClose,
   PanelLeftOpen,
   Send,
+  Server,
   Settings2,
   ShieldCheck,
   Sparkles,
@@ -26,6 +27,9 @@ import { apiPool } from './core/apiPool';
 import { cryptoVault, type VaultSettings } from './core/cryptoVault';
 import { CharacterStudioModal } from './modules/characterStudio/CharacterStudioModal';
 import { createCharacterCard } from './modules/characterStudio/cardCodec';
+import { DevSwarmWorkspace } from './modules/devSwarm';
+import { MemoryGraphModal } from './modules/memory';
+import { McpManagerModal, mcpClient } from './modules/mcp';
 import { RoleplayWorkspace } from './modules/roleplay/RoleplayWorkspace';
 import type { ApiEndpoint, ApiRole, CharacterCardV2, ChatMessage, LocalUserProfile } from './types';
 
@@ -89,6 +93,9 @@ export default function App() {
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [vaultSettingsOpen, setVaultSettingsOpen] = useState(false);
   const [characterStudioOpen, setCharacterStudioOpen] = useState(false);
+  const [mcpModalOpen, setMcpModalOpen] = useState(false);
+  const [mcpError, setMcpError] = useState('');
+  const [memoryTarget, setMemoryTarget] = useState<{ characterId: string; characterName: string } | null>(null);
   const [studioCharacter, setStudioCharacter] = useState<CharacterCardV2>(createCharacterCard());
   const [endpoints, setEndpoints] = useState<ApiEndpoint[]>([]);
   const [profile, setProfile] = useState<LocalUserProfile>(createDefaultProfile);
@@ -139,6 +146,9 @@ export default function App() {
     setProfile(createDefaultProfile());
     setVaultSettings((current) => ({ ...current, rememberOnDevice: false }));
     apiPool.configure([]);
+    mcpClient.clearSession();
+    setMcpModalOpen(false);
+    setMemoryTarget(null);
   }, []);
 
   useEffect(() => {
@@ -164,6 +174,13 @@ export default function App() {
     setMessages(storedMessages);
     setCharacters(storedCharacters);
     apiPool.configure(storedEndpoints);
+    try {
+      await mcpClient.load();
+      setMcpError('');
+    } catch (error) {
+      mcpClient.clearSession();
+      setMcpError(error instanceof Error ? error.message : 'Unable to load encrypted MCP settings.');
+    }
   }
 
   async function accessVault(event: React.FormEvent<HTMLFormElement>) {
@@ -401,6 +418,16 @@ export default function App() {
           <div className="mx-3 border-t border-line pt-4">
             <p className="px-3 text-[10px] font-semibold uppercase tracking-[0.18em] text-slate-600">Local resources</p>
             <button type="button" onClick={() => setApiModalOpen(true)} className="mt-2 flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-slate-400 hover:bg-white/5 hover:text-white"><KeyRound size={17} />API vault <span className="ml-auto text-xs text-slate-600">{endpoints.length}</span></button>
+            <button type="button" onClick={() => setMcpModalOpen(true)} className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-slate-400 hover:bg-white/5 hover:text-white"><Server size={17} />MCP servers</button>
+            <button type="button" disabled={characters.length === 0} onClick={() => {
+              const character = characters[0];
+              if (!character) return;
+              const characterId = character.data.extensions.localId;
+              setMemoryTarget({
+                characterId: typeof characterId === 'string' ? characterId : `character:${character.data.name}`,
+                characterName: character.data.name,
+              });
+            }} className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-slate-400 hover:bg-white/5 hover:text-white disabled:opacity-40"><Brain size={17} />Memory graph</button>
             <button type="button" onClick={() => setProfileModalOpen(true)} className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-slate-400 hover:bg-white/5 hover:text-white"><UserRound size={17} />User profile</button>
             <button type="button" onClick={() => setVaultSettingsOpen(true)} className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-slate-400 hover:bg-white/5 hover:text-white"><ShieldCheck size={17} />Vault settings</button>
             <button type="button" onClick={() => void lockVault()} className="flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-sm text-rose-300 hover:bg-rose-400/5"><LockKeyhole size={17} />Lock Vault Now</button>
@@ -436,17 +463,20 @@ export default function App() {
             characters={characters}
             profile={profile}
             onOpenStudio={openCharacterStudio}
+            onOpenMemory={(characterId, characterName) => setMemoryTarget({ characterId, characterName })}
             onSaveCharacter={(character) => saveCharacters(character)}
           />
+        ) : mode === 'dev' ? (
+          <DevSwarmWorkspace developerPreferences={profile.developerPreferences} />
         ) : (
         <section className="flex min-h-0 flex-1 flex-col">
           <div className="mx-auto w-full max-w-4xl px-5 pb-2 pt-8 sm:px-8">
             <div className="flex items-start gap-3">
               <div className="mt-1 grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-accent/20 bg-accent/10 text-accent">
-                {mode === 'dev' ? <Cpu size={19} /> : mode === 'sculpta' ? <Boxes size={19} /> : <Bot size={19} />}
+                <Boxes size={19} />
               </div>
               <div>
-                <p className="text-xs font-semibold uppercase tracking-[0.18em] text-accent">{mode === 'dev' ? 'Parallel engineering workspace' : 'Browser-native 3D workspace'}</p>
+                <p className="text-xs font-semibold uppercase tracking-[0.18em] text-accent">Browser-native 3D workspace</p>
                 <h1 className="mt-1 text-xl font-semibold text-white">{currentMode.title}</h1>
                 <p className="mt-1 text-sm text-slate-500">{currentMode.description}</p>
               </div>
@@ -534,6 +564,18 @@ export default function App() {
         onClose={() => setCharacterStudioOpen(false)}
         onSave={saveCharacters}
       />
+      <McpManagerModal isOpen={mcpModalOpen} onClose={() => {
+        setMcpModalOpen(false);
+        setMcpError('');
+      }} />
+      <MemoryGraphModal
+        isOpen={memoryTarget !== null}
+        workspaceId="roleplay"
+        characterId={memoryTarget?.characterId ?? ''}
+        characterName={memoryTarget?.characterName}
+        onClose={() => setMemoryTarget(null)}
+      />
+      {mcpError && <div role="status" className="fixed bottom-10 right-4 z-30 max-w-sm rounded-lg border border-rose-400/30 bg-panel p-3 text-xs text-rose-300">{mcpError}</div>}
     </div>
   );
 }

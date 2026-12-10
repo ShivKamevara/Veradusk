@@ -35,13 +35,17 @@ async function complete(role: 'creative' | 'fast_utility', messages: ApiChatMess
   }
 }
 
-function extractJson(text: string): unknown {
-  const start = text.indexOf('{');
-  if (start < 0) throw new Error('The model did not return a JSON object.');
-  let depth = 0;
+interface JsonScan {
+  inString: boolean;
+  escaped: boolean;
+  stack: Array<{ bracket: '{' | '['; index: number }>;
+}
+
+function scanJson(text: string): JsonScan {
+  const stack: JsonScan['stack'] = [];
   let inString = false;
   let escaped = false;
-  for (let index = start; index < text.length; index += 1) {
+  for (let index = 0; index < text.length; index += 1) {
     const character = text[index];
     if (inString) {
       if (escaped) escaped = false;
@@ -50,19 +54,86 @@ function extractJson(text: string): unknown {
       continue;
     }
     if (character === '"') inString = true;
-    else if (character === '{') depth += 1;
-    else if (character === '}') {
-      depth -= 1;
-      if (depth === 0) {
-        try {
-          return JSON.parse(text.slice(start, index + 1)) as unknown;
-        } catch {
-          throw new Error('The model returned malformed JSON. Try again with a more specific concept.');
-        }
-      }
+    else if (character === '{' || character === '[') stack.push({ bracket: character, index });
+    else if (character === '}' || character === ']') {
+      const expected = character === '}' ? '{' : '[';
+      if (stack.at(-1)?.bracket === expected) stack.pop();
     }
   }
-  throw new Error('The model returned an incomplete JSON object.');
+  return { inString, escaped, stack };
+}
+
+function completeJson(text: string): { repaired: string; openStack: JsonScan['stack'] } {
+  let result = text;
+  const scan = scanJson(result);
+  if (scan.inString) {
+    if (scan.escaped) result += '\\';
+    result += '"';
+  }
+  const { stack } = scanJson(result);
+  const openStack = [...stack];
+  for (const open of [...stack].reverse()) {
+    result += open.bracket === '{' ? '}' : ']';
+  }
+  return { repaired: result, openStack };
+}
+
+function lastCommaOutsideString(text: string): number {
+  let inString = false;
+  let escaped = false;
+  let comma = -1;
+  for (let index = 0; index < text.length; index += 1) {
+    const character = text[index];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (character === '\\') escaped = true;
+      else if (character === '"') inString = false;
+      continue;
+    }
+    if (character === '"') inString = true;
+    else if (character === ',') comma = index;
+  }
+  return comma;
+}
+
+export function repairTruncatedJson(raw: string): string {
+  const withoutFences = raw.replace(/```(?:json)?/gi, '').replace(/```/g, '');
+  const start = withoutFences.indexOf('{');
+  if (start < 0) throw new Error('The model did not return a JSON object.');
+  let candidate = withoutFences.slice(start).trim();
+
+  while (candidate.length > 0) {
+    const { repaired, openStack } = completeJson(candidate);
+    try {
+      JSON.parse(repaired) as unknown;
+      return repaired;
+    } catch {
+      const comma = lastCommaOutsideString(repaired);
+      if (comma >= 0) {
+        candidate = repaired.slice(0, comma).trimEnd();
+        continue;
+      }
+      const deepestOpen = openStack.at(-1);
+      if (!deepestOpen) break;
+      const next = repaired.slice(0, deepestOpen.index + 1);
+      candidate = next.length < candidate.length
+        ? next
+        : repaired.slice(0, deepestOpen.index);
+    }
+  }
+
+  throw new Error('The model returned incomplete or malformed JSON that could not be repaired.');
+}
+
+function extractJson(text: string): unknown {
+  try {
+    return JSON.parse(repairTruncatedJson(text)) as unknown;
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('JSON')) {
+      throw new Error(`${error.message} Try again with a more specific concept.`);
+    }
+    throw error;
+  }
 }
 
 export interface CharacterGenerationResult {
@@ -90,12 +161,17 @@ export async function generateCharacterCard(
       content: [
         'You are a precise Character Card V2 architect. Return only one complete valid JSON object, no markdown or commentary.',
         'Use exactly spec="chara_card_v2" and spec_version="2.0". Include data.name, description, personality, backstory, scenario, first_mes, alternate_greetings (array), mes_example, creator_notes, character_book.entries, and extensions.',
+        'Use this exact JSON shape and field types; personality and the text fields must be strings, never objects:',
+        '{"spec":"chara_card_v2","spec_version":"2.0","data":{"name":"string","description":"string","personality":"string (NOT an object)","backstory":"string","scenario":"string","first_mes":"string","alternate_greetings":[],"mes_example":"string","creator_notes":"string","tags":[],"character_book":{"entries":[{"keys":["keyword1","keyword2"],"content":"string","enabled":true,"insertion_order":0,"case_sensitive":false}]},"extensions":{}}}',
         'Make all facts mutually consistent. Give each trait an observable behavioral expression. Do not invent user identity or claim hidden knowledge. Keep prose specific and concise; no generic filler.',
         'Lorebook entries must have keys, content, enabled, insertion_order, and case_sensitive.',
       ].join('\n'),
     },
     { role: 'user', content: userContent },
-  ], avatarDataUrl && visionEndpoint ? { requireVision: true } : {});
+  ], {
+    ...(avatarDataUrl && visionEndpoint ? { requireVision: true } : {}),
+    maxTokens: Math.max(endpoint.maxTokens ?? 4096, 4096),
+  });
   const card = parseCharacterCard(extractJson(raw));
   return { card, avatarWasSent: Boolean(avatarDataUrl && visionEndpoint) };
 }

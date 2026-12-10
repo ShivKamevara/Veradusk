@@ -11,7 +11,15 @@ export interface EndpointMetrics {
 
 interface ChatCompletionChunk {
   choices?: Array<{
-    delta?: { content?: string | Array<{ text?: string }> };
+    delta?: {
+      content?: string | Array<{ text?: string }>;
+      tool_calls?: Array<{
+        index?: number;
+        id?: string;
+        type?: string;
+        function?: { name?: string; arguments?: string };
+      }>;
+    };
     finish_reason?: string | null;
   }>;
 }
@@ -23,15 +31,38 @@ export type ChatMessageContent =
       | { type: 'image_url'; image_url: { url: string; detail?: 'auto' | 'low' | 'high' } }
     >;
 
+export interface ApiToolCall {
+  id: string;
+  type: 'function';
+  function: {
+    name: string;
+    arguments: string;
+  };
+}
+
+export interface ApiToolDefinition {
+  type: 'function';
+  function: {
+    name: string;
+    description?: string;
+    parameters: Record<string, unknown>;
+  };
+}
+
 export interface ApiChatMessage {
-  role: 'system' | 'user' | 'assistant';
-  content: ChatMessageContent;
+  role: 'system' | 'user' | 'assistant' | 'tool';
+  content: ChatMessageContent | null;
+  name?: string;
+  tool_call_id?: string;
+  tool_calls?: ApiToolCall[];
 }
 
 export interface StreamOptions {
   endpointId?: string;
   requireVision?: boolean;
   maxTokens?: number;
+  tools?: ApiToolDefinition[];
+  onToolCalls?: (calls: ApiToolCall[]) => void;
 }
 
 export const DEFAULT_MAX_TOKENS = 2048;
@@ -199,6 +230,7 @@ export class ApiPool {
                     1,
                     Math.min(128_000, Math.floor(options.maxTokens ?? endpoint.maxTokens ?? DEFAULT_MAX_TOKENS)),
                   ),
+                  ...(options.tools?.length ? { tools: options.tools, tool_choice: 'auto' } : {}),
                 }),
                 signal,
               });
@@ -226,7 +258,7 @@ export class ApiPool {
                 continue;
               }
               responseStarted = true;
-              await this.readEventStream(response.body, controller, metrics, startedAt, signal);
+              await this.readEventStream(response.body, controller, metrics, startedAt, signal, options);
               metrics.lastError = null;
               metrics.cooldownUntil = null;
               this.metrics.set(endpoint.id, metrics);
@@ -260,12 +292,37 @@ export class ApiPool {
     metrics: EndpointMetrics,
     startedAt: number,
     signal?: AbortSignal,
+    options: StreamOptions = {},
   ): Promise<void> {
     const reader = body.getReader();
     const decoder = new TextDecoder();
     let buffer = '';
     let tokenCount = 0;
     let finished = false;
+    const toolCalls = new Map<number, ApiToolCall>();
+    const processChunk = (chunk: ChatCompletionChunk) => {
+      const content = extractContent(chunk);
+      if (content) {
+        tokenCount += Math.max(1, Math.ceil(content.length / 4));
+        controller.enqueue(content);
+      }
+      for (const delta of chunk.choices?.[0]?.delta?.tool_calls ?? []) {
+        const index = delta.index ?? toolCalls.size;
+        const existing = toolCalls.get(index) ?? {
+          id: '',
+          type: 'function' as const,
+          function: { name: '', arguments: '' },
+        };
+        toolCalls.set(index, {
+          id: delta.id ?? existing.id,
+          type: 'function',
+          function: {
+            name: existing.function.name + (delta.function?.name ?? ''),
+            arguments: existing.function.arguments + (delta.function?.arguments ?? ''),
+          },
+        });
+      }
+    };
     try {
       while (!finished) {
         if (signal?.aborted) throw new DOMException('The request was cancelled.', 'AbortError');
@@ -282,11 +339,7 @@ export class ApiPool {
             break;
           }
           try {
-            const content = extractContent(JSON.parse(data) as ChatCompletionChunk);
-            if (content) {
-              tokenCount += Math.max(1, Math.ceil(content.length / 4));
-              controller.enqueue(content);
-            }
+            processChunk(JSON.parse(data) as ChatCompletionChunk);
           } catch (error) {
             if (error instanceof SyntaxError) continue;
             throw error;
@@ -298,15 +351,18 @@ export class ApiPool {
         const data = buffer.slice(5).trim();
         if (data && data !== '[DONE]') {
           try {
-            const content = extractContent(JSON.parse(data) as ChatCompletionChunk);
-            if (content) {
-              tokenCount += Math.max(1, Math.ceil(content.length / 4));
-              controller.enqueue(content);
-            }
+            processChunk(JSON.parse(data) as ChatCompletionChunk);
           } catch (error) {
             if (!(error instanceof SyntaxError)) throw error;
           }
         }
+      }
+      const calls = [...toolCalls.values()];
+      if (calls.length > 0) {
+        if (!options.onToolCalls) {
+          throw new Error('The model requested tools, but no approval handler is configured.');
+        }
+        options.onToolCalls(calls);
       }
     } finally {
       if (finished || signal?.aborted) await reader.cancel();
