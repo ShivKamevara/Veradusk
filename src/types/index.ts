@@ -22,6 +22,14 @@ export interface LocalUserProfile {
   updatedAt: string;
 }
 
+export interface VoiceProfile {
+  voiceURI?: string;
+  voiceName?: string;
+  apiVoice?: string;
+  pitch: number;
+  rate: number;
+}
+
 export interface CharacterBookEntry {
   keys: string[];
   content: string;

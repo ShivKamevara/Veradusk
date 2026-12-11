@@ -3,11 +3,22 @@ import { AudioLines, Brain, Mic, MicOff, Pencil, Plus, Radio, Send, Sparkles, Vo
 import { apiPool } from '../../core/apiPool';
 import { cryptoVault } from '../../core/cryptoVault';
 import { runSlashCommand } from '../../core/webCmd';
-import type { ChatMessage, CharacterCardV2, LocalUserProfile } from '../../types';
+import type { ChatMessage, CharacterCardV2, LocalUserProfile, VoiceProfile } from '../../types';
 import { enqueueMemoryExtraction, getMemoryContext } from '../memory';
 import { streamChatWithMcpTools } from '../mcp';
 import { buildNarratorBeatPrompt, DirectorEngine } from './directorEngine';
-import { type VoiceMode, voiceEngine } from './voiceEngine';
+import { type SpeechOptions, type VoiceMode, voiceEngine } from './voiceEngine';
+import type { HumanizerExpressiveness } from '../voice/speechHumanizer';
+
+interface VoiceSettings {
+  narrator: VoiceProfile;
+  humanizer: HumanizerExpressiveness;
+}
+
+const defaultVoiceSettings: VoiceSettings = {
+  narrator: { voiceURI: '', voiceName: '', pitch: 0.82, rate: 0.94 },
+  humanizer: 'subtle',
+};
 
 interface RoleplayWorkspaceProps {
   characters: CharacterCardV2[];
@@ -87,11 +98,37 @@ function transcriptMessages(messages: ChatMessage[]): Array<{ role: 'user' | 'as
     }));
 }
 
-function voiceForCharacter(name: string) {
-  const seed = [...name].reduce((sum, character) => sum + character.charCodeAt(0), 0);
+function savedCharacterVoice(character: CharacterCardV2): Partial<VoiceProfile> {
+  const saved = character.data.extensions.voice;
+  if (!saved || typeof saved !== 'object' || Array.isArray(saved)) return {};
+  const profile = saved as Partial<VoiceProfile>;
   return {
-    pitch: 0.88 + (seed % 25) / 100,
-    rate: 0.94 + (seed % 15) / 100,
+    ...(typeof profile.voiceURI === 'string' ? { voiceURI: profile.voiceURI } : {}),
+    ...(typeof profile.voiceName === 'string' ? { voiceName: profile.voiceName } : {}),
+    ...(typeof profile.apiVoice === 'string' ? { apiVoice: profile.apiVoice } : {}),
+    ...(typeof profile.pitch === 'number' && Number.isFinite(profile.pitch) ? { pitch: profile.pitch } : {}),
+    ...(typeof profile.rate === 'number' && Number.isFinite(profile.rate) ? { rate: profile.rate } : {}),
+  };
+}
+
+function voiceForCharacter(
+  character: CharacterCardV2,
+  groupIndex: number,
+  availableVoices: SpeechSynthesisVoice[],
+  narratorVoice: VoiceProfile,
+): VoiceProfile {
+  const saved = savedCharacterVoice(character);
+  const narratorURI = narratorVoice.voiceURI;
+  const distinctVoices = availableVoices.filter((voice) => voice.voiceURI !== narratorURI).slice(narratorURI ? 0 : 1);
+  const voiceIndex = Math.max(0, groupIndex) % Math.max(1, distinctVoices.length);
+  const defaultVoiceURI = distinctVoices[voiceIndex]?.voiceURI ?? '';
+  const pitchOffsets = [0.98, 1.12, 0.9, 1.2];
+  const rateOffsets = [0.98, 1.04, 0.93, 1.08];
+  return {
+    ...saved,
+    voiceURI: saved.voiceURI || defaultVoiceURI,
+    pitch: saved.pitch ?? pitchOffsets[Math.max(0, groupIndex) % pitchOffsets.length],
+    rate: saved.rate ?? rateOffsets[Math.max(0, groupIndex) % rateOffsets.length],
   };
 }
 
@@ -106,6 +143,9 @@ export function RoleplayWorkspace({ characters, profile, onOpenStudio, onOpenMem
   const [voiceEnabled, setVoiceEnabled] = useState(false);
   const [voiceMode, setVoiceMode] = useState<VoiceMode>('browser');
   const [voiceEndpointId, setVoiceEndpointId] = useState('');
+  const [voiceSettings, setVoiceSettings] = useState<VoiceSettings>(defaultVoiceSettings);
+  const [voiceSettingsLoaded, setVoiceSettingsLoaded] = useState(false);
+  const [availableVoices, setAvailableVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [listening, setListening] = useState(false);
   const endRef = useRef<HTMLDivElement>(null);
   const sendGuard = useRef(false);
@@ -113,6 +153,48 @@ export function RoleplayWorkspace({ characters, profile, onOpenStudio, onOpenMem
   const messagesRef = useRef<ChatMessage[]>([]);
   const voiceEndpoints = apiPool.getEndpoints().filter((endpoint) => endpoint.enabled);
   const selectedCharacters = characters.filter((character) => selectedIds.includes(getCharacterId(character)));
+
+  useEffect(() => {
+    let active = true;
+    void cryptoVault.get<Partial<VoiceSettings>>('roleplay:voice-settings')
+      .then((saved) => {
+        if (!active) return;
+        if (saved?.narrator) {
+          setVoiceSettings({
+            narrator: {
+              ...defaultVoiceSettings.narrator,
+              ...saved.narrator,
+            },
+            humanizer: saved.humanizer === 'off' || saved.humanizer === 'expressive' ? saved.humanizer : 'subtle',
+          });
+        }
+      })
+      .catch((loadError: unknown) => {
+        if (active) setError(loadError instanceof Error ? loadError.message : 'Unable to load voice settings.');
+      })
+      .finally(() => {
+        if (active) setVoiceSettingsLoaded(true);
+      });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!voiceSettingsLoaded) return;
+    const timer = window.setTimeout(() => {
+      void cryptoVault.set('roleplay:voice-settings', voiceSettings).catch((saveError: unknown) => {
+        setError(saveError instanceof Error ? saveError.message : 'Unable to save voice settings.');
+      });
+    }, 250);
+    return () => window.clearTimeout(timer);
+  }, [voiceSettings, voiceSettingsLoaded]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    const refreshVoices = () => setAvailableVoices(voiceEngine.getBrowserVoices());
+    refreshVoices();
+    window.speechSynthesis.addEventListener('voiceschanged', refreshVoices);
+    return () => window.speechSynthesis.removeEventListener('voiceschanged', refreshVoices);
+  }, []);
 
   function updateMessages(nextMessages: ChatMessage[]) {
     messagesRef.current = nextMessages;
@@ -381,12 +463,11 @@ export function RoleplayWorkspace({ characters, profile, onOpenStudio, onOpenMem
           onError: (extractError) => setError(`Memory extraction failed: ${extractError.message}`),
         });
       }
-      if (voiceEnabled && next.length > 0) {
-        const lastReply = [...next].reverse().find((message) => message.role === 'assistant' && message.kind !== 'narrator');
-        const speaker = selectedCharacters.find((character) => getCharacterId(character) === lastReply?.characterId);
-        if (lastReply && speaker) {
-          const endpoint = apiPool.getEndpoints().find((item) => item.id === voiceEndpointId);
-          await voiceEngine.speak(lastReply.content, voiceMode, voiceForCharacter(speaker.data.name), endpoint);
+      if (voiceEnabled && turnMessages.length > 0) {
+        for (const turnMessage of turnMessages) {
+          if (turnMessage.role === 'assistant' && turnMessage.kind !== 'webcmd' && turnMessage.content.trim()) {
+            await speakMessage(turnMessage);
+          }
         }
       }
     } catch (sendError) {
@@ -499,11 +580,51 @@ export function RoleplayWorkspace({ characters, profile, onOpenStudio, onOpenMem
   async function speakMessage(message: ChatMessage) {
     const character = characters.find((item) => getCharacterId(item) === message.characterId);
     const endpoint = apiPool.getEndpoints().find((item) => item.id === voiceEndpointId);
+    const characterIndex = character ? selectedCharacters.findIndex((item) => getCharacterId(item) === getCharacterId(character)) : 0;
+    const characterVoice = character
+      ? voiceForCharacter(character, characterIndex < 0 ? characters.indexOf(character) : characterIndex, availableVoices, voiceSettings.narrator)
+      : { pitch: 1, rate: 1 };
+    const speechOptions: SpeechOptions = {
+      defaultRole: message.kind === 'narrator' ? 'narrator' : 'character',
+      narratorVoice: voiceSettings.narrator,
+      humanizer: voiceSettings.humanizer,
+      resolveCharacterVoice: (speaker) => {
+        const named = speaker ? characters.find((item) => item.data.name.toLowerCase() === speaker.toLowerCase()) : character;
+        if (!named) return characterVoice;
+        const index = selectedCharacters.findIndex((item) => getCharacterId(item) === getCharacterId(named));
+        return voiceForCharacter(named, index < 0 ? characters.indexOf(named) : index, availableVoices, voiceSettings.narrator);
+      },
+    };
     try {
-      await voiceEngine.speak(message.content, voiceMode, character ? voiceForCharacter(character.data.name) : undefined, endpoint);
+      await voiceEngine.speak(message.content, voiceMode, characterVoice, endpoint, speechOptions);
       setError('');
     } catch (speakError) {
       setError(speakError instanceof Error ? speakError.message : 'Unable to play this response.');
+    }
+  }
+
+  async function previewDualVoice() {
+    const selected = selectedCharacters[0];
+    const characterVoice = selected
+      ? voiceForCharacter(selected, 0, availableVoices, voiceSettings.narrator)
+      : { pitch: 1, rate: 1 };
+    const endpoint = apiPool.getEndpoints().find((item) => item.id === voiceEndpointId);
+    try {
+      await voiceEngine.speak(
+        '*The room falls quiet for a moment.* "I knew you would come back."',
+        voiceMode,
+        characterVoice,
+        endpoint,
+        {
+          defaultRole: 'character',
+          narratorVoice: voiceSettings.narrator,
+          humanizer: voiceSettings.humanizer,
+          resolveCharacterVoice: () => characterVoice,
+        },
+      );
+      setError('');
+    } catch (previewError) {
+      setError(previewError instanceof Error ? previewError.message : 'Unable to preview dual voices.');
     }
   }
 
@@ -534,6 +655,42 @@ export function RoleplayWorkspace({ characters, profile, onOpenStudio, onOpenMem
             <button type="button" onClick={() => voiceEnabled ? voiceEngine.stop() : setVoiceEnabled(true)} title={voiceEnabled ? 'Stop voice playback' : 'Enable voice replies'} className="rounded-lg border border-line p-2 text-slate-400 hover:text-white">{voiceEnabled ? <VolumeX size={15} /> : <Volume2 size={15} />}</button>
           </div>
         </div>
+        <details className="mx-auto mt-3 max-w-4xl rounded-lg border border-line bg-ink/40 px-3 py-2">
+          <summary className="cursor-pointer text-xs font-medium text-slate-300">Voice Settings</summary>
+          <div className="mt-3 grid gap-3 sm:grid-cols-[minmax(12rem,1.3fr)_1fr_1fr_1fr_auto] sm:items-end">
+            <label className="text-[11px] text-slate-400">Narrator voice
+              <select value={voiceSettings.narrator.voiceURI ?? ''} onChange={(event) => {
+                const selectedVoice = availableVoices.find((candidate) => candidate.voiceURI === event.target.value);
+                setVoiceSettings((current) => ({
+                  ...current,
+                  narrator: {
+                    ...current.narrator,
+                    voiceURI: event.target.value,
+                    voiceName: selectedVoice?.name ?? '',
+                  },
+                }));
+              }} className="mt-1 w-full rounded-md border border-line bg-panel px-2 py-1.5 text-xs text-white">
+                <option value="">System default</option>
+                {availableVoices.map((voice) => <option key={voice.voiceURI} value={voice.voiceURI}>{voice.name} · {voice.lang}</option>)}
+              </select>
+            </label>
+            <label className="text-[11px] text-slate-400">Narrator pitch · {voiceSettings.narrator.pitch.toFixed(2)}
+              <input type="range" min="0.5" max="1.5" step="0.05" value={voiceSettings.narrator.pitch} onChange={(event) => setVoiceSettings((current) => ({ ...current, narrator: { ...current.narrator, pitch: Number(event.target.value) } }))} className="mt-2 w-full accent-violet-400" />
+            </label>
+            <label className="text-[11px] text-slate-400">Narrator rate · {voiceSettings.narrator.rate.toFixed(2)}
+              <input type="range" min="0.7" max="1.3" step="0.05" value={voiceSettings.narrator.rate} onChange={(event) => setVoiceSettings((current) => ({ ...current, narrator: { ...current.narrator, rate: Number(event.target.value) } }))} className="mt-2 w-full accent-violet-400" />
+            </label>
+            <label className="text-[11px] text-slate-400">Humanizer Expressiveness
+              <select value={voiceSettings.humanizer} onChange={(event) => setVoiceSettings((current) => ({ ...current, humanizer: event.target.value as HumanizerExpressiveness }))} className="mt-1 w-full rounded-md border border-line bg-panel px-2 py-1.5 text-xs text-white">
+                <option value="off">Off</option>
+                <option value="subtle">Subtle</option>
+                <option value="expressive">Expressive</option>
+              </select>
+            </label>
+            <button type="button" onClick={() => void previewDualVoice()} className="rounded-md border border-line px-3 py-2 text-xs text-slate-200 hover:border-accent/40">Preview Dual Voice</button>
+          </div>
+          <p className="mt-2 text-[10px] leading-4 text-slate-600">Narrator voice and prosody settings are encrypted in the local vault. Characters use their saved card profile or contrasting group defaults.</p>
+        </details>
         <div className="mx-auto mt-3 flex max-w-4xl flex-wrap items-center gap-2">
           <span className="mr-1 text-[10px] font-semibold uppercase tracking-wider text-slate-600">Scene cast</span>
           {characters.map((character) => {
@@ -606,9 +763,9 @@ export function RoleplayWorkspace({ characters, profile, onOpenStudio, onOpenMem
                     ) : (
                       <p className="whitespace-pre-wrap text-sm leading-6">{message.content || (streaming ? <span className="animate-pulse text-slate-500">Thinking…</span> : '')}</p>
                     )}
-                    {message.role === 'assistant' && message.content && message.kind === 'dialogue' && <div className="mt-2 flex gap-3 opacity-60 transition group-hover:opacity-100">
+                    {message.role === 'assistant' && message.content && message.kind !== 'webcmd' && <div className="mt-2 flex gap-3 opacity-60 transition group-hover:opacity-100">
                       <button type="button" onClick={() => void speakMessage(message)} className="inline-flex items-center gap-1 text-[10px] text-slate-400 hover:text-white"><AudioLines size={12} />Speak</button>
-                      <button type="button" onClick={() => void promoteToExamples(message)} className="text-[10px] text-slate-400 hover:text-mint">Promote to examples</button>
+                      {message.kind === 'dialogue' && <button type="button" onClick={() => void promoteToExamples(message)} className="text-[10px] text-slate-400 hover:text-mint">Promote to examples</button>}
                     </div>}
                   </div>
                 </article>

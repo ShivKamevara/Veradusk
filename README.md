@@ -53,6 +53,13 @@ Character voice can use browser speech synthesis and browser speech
 recognition without an API. The optional OpenAI-compatible speech mode sends
 audio requests directly to a configured provider's `/audio/speech` endpoint;
 local Kokoro-compatible servers can be configured as endpoints too.
+Roleplay speech separates parenthesized or asterisk-wrapped narration from
+dialogue, chunks it at clause boundaries, and applies configurable subtle
+prosody and pauses. Narrator settings are encrypted in the local vault; each
+character's voice URI, pitch, and rate are saved in that character card. Group
+scenes assign contrasting voice and pitch defaults when no character profile
+has been selected. Use **Preview Dual Voice** in the Voice Settings panel to
+hear the narrator-to-character transition.
 
 The API Vault's **Load Provider Preset** selector includes OpenCode Zen,
 OpenRouter, Groq, Cerebras, Google AI Studio, NVIDIA NIM, Ollama, LM Studio /

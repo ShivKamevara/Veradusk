@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { FileImage, FileJson, Plus, Save, Sparkles, Trash2, Upload, WandSparkles, X } from 'lucide-react';
-import type { CharacterBookEntry, CharacterCardV2 } from '../../types';
+import type { CharacterBookEntry, CharacterCardV2, VoiceProfile } from '../../types';
+import { voiceEngine } from '../roleplay/voiceEngine';
 import {
   blobToDataUrl,
   compressAvatar,
@@ -70,6 +71,20 @@ function getAvatar(card: CharacterCardV2): string {
   return typeof avatar === 'string' ? avatar : '';
 }
 
+function getCharacterVoice(card: CharacterCardV2): VoiceProfile {
+  const voice = card.data.extensions.voice;
+  if (!voice || typeof voice !== 'object' || Array.isArray(voice)) {
+    return { voiceURI: '', voiceName: '', pitch: 1, rate: 1 };
+  }
+  const saved = voice as Partial<VoiceProfile>;
+  return {
+    voiceURI: typeof saved.voiceURI === 'string' ? saved.voiceURI : '',
+    voiceName: typeof saved.voiceName === 'string' ? saved.voiceName : '',
+    pitch: typeof saved.pitch === 'number' && Number.isFinite(saved.pitch) ? saved.pitch : 1,
+    rate: typeof saved.rate === 'number' && Number.isFinite(saved.rate) ? saved.rate : 1,
+  };
+}
+
 export function CharacterStudioModal({ isOpen, character, onClose, onSave }: CharacterStudioModalProps) {
   const [card, setCard] = useState(character);
   const [tab, setTab] = useState<StudioTab>('manual');
@@ -81,6 +96,7 @@ export function CharacterStudioModal({ isOpen, character, onClose, onSave }: Cha
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [availableVoices, setAvailableVoices] = useState<SpeechSynthesisVoice[]>([]);
 
   useEffect(() => {
     if (isOpen) {
@@ -93,6 +109,14 @@ export function CharacterStudioModal({ isOpen, character, onClose, onSave }: Cha
       setError('');
     }
   }, [character, isOpen]);
+
+  useEffect(() => {
+    if (!isOpen || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+    const refreshVoices = () => setAvailableVoices(voiceEngine.getBrowserVoices());
+    refreshVoices();
+    window.speechSynthesis.addEventListener('voiceschanged', refreshVoices);
+    return () => window.speechSynthesis.removeEventListener('voiceschanged', refreshVoices);
+  }, [isOpen]);
 
   const filteredStarters = useMemo(() => starters, []);
 
@@ -249,6 +273,14 @@ export function CharacterStudioModal({ isOpen, character, onClose, onSave }: Cha
 
   const book = card.data.character_book ?? { entries: [] };
   const avatar = getAvatar(card);
+  const characterVoice = getCharacterVoice(card);
+
+  function updateCharacterVoice(update: Partial<VoiceProfile>) {
+    updateData('extensions', {
+      ...card.data.extensions,
+      voice: { ...characterVoice, ...update },
+    });
+  }
 
   return (
     <div className="fixed inset-0 z-40 overflow-y-auto bg-black/80 p-3 backdrop-blur-sm sm:p-5" role="dialog" aria-modal="true" aria-labelledby="character-studio-title">
@@ -330,6 +362,28 @@ export function CharacterStudioModal({ isOpen, character, onClose, onSave }: Cha
               <label className="block text-xs text-slate-400">Alternate greetings <span className="text-slate-600">(one per line)</span>
                 <textarea value={(card.data.alternate_greetings ?? []).join('\n')} onChange={(event) => updateData('alternate_greetings', event.target.value.split('\n').filter((greeting) => greeting.trim()))} rows={3} className="mt-1 w-full resize-y rounded-lg border border-line bg-ink px-3 py-2.5 text-sm text-white" />
               </label>
+
+              <section className="rounded-xl border border-line bg-ink/40 p-4">
+                <h3 className="text-sm font-semibold text-white">Character voice</h3>
+                <p className="mt-1 text-xs leading-5 text-slate-500">Saved in this character card’s extensions and used for their roleplay lines.</p>
+                <label className="mt-3 block text-xs text-slate-400">Browser voice
+                  <select value={characterVoice.voiceURI ?? ''} onChange={(event) => {
+                    const selected = availableVoices.find((candidate) => candidate.voiceURI === event.target.value);
+                    updateCharacterVoice({ voiceURI: event.target.value, voiceName: selected?.name ?? '' });
+                  }} className="mt-1 w-full rounded-lg border border-line bg-panel px-3 py-2 text-xs text-white">
+                    <option value="">System default / group contrast</option>
+                    {availableVoices.map((voice) => <option key={voice.voiceURI} value={voice.voiceURI}>{voice.name} · {voice.lang}</option>)}
+                  </select>
+                </label>
+                <div className="mt-3 grid grid-cols-2 gap-4">
+                  <label className="text-xs text-slate-400">Pitch · {characterVoice.pitch.toFixed(2)}
+                    <input type="range" min="0.5" max="1.5" step="0.05" value={characterVoice.pitch} onChange={(event) => updateCharacterVoice({ pitch: Number(event.target.value) })} className="mt-2 w-full accent-violet-400" />
+                  </label>
+                  <label className="text-xs text-slate-400">Rate · {characterVoice.rate.toFixed(2)}
+                    <input type="range" min="0.7" max="1.3" step="0.05" value={characterVoice.rate} onChange={(event) => updateCharacterVoice({ rate: Number(event.target.value) })} className="mt-2 w-full accent-violet-400" />
+                  </label>
+                </div>
+              </section>
 
               <section className="rounded-xl border border-line bg-ink/40 p-4">
                 <div className="flex items-center justify-between gap-2">
