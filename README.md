@@ -56,10 +56,19 @@ local Kokoro-compatible servers can be configured as endpoints too.
 
 The API Vault's **Load Provider Preset** selector includes OpenCode Zen,
 OpenRouter, Groq, Cerebras, Google AI Studio, NVIDIA NIM, Ollama, LM Studio /
-Jan, and optional DeepSeek and Tinfoil endpoints. Provider presets link to
-their setup pages; selecting any preset requests its available model IDs.
-Local Ollama and LM Studio / Jan presets use a placeholder `local` key and
-require the local model server to be running with browser access enabled.
+Jan, FreeLLMAPI, and optional DeepSeek and Tinfoil endpoints. Provider presets
+link to their setup pages; selecting any preset requests its available model
+IDs. FreeLLMAPI connects to `http://localhost:3001/v1` and can use its local
+router's `/models` list. Local Ollama, LM Studio / Jan, and FreeLLMAPI presets
+use a placeholder `local` key and require the local service to be running with
+browser access enabled.
+
+**Browse 100+ Free APIs** opens a separately loaded directory fetched directly
+from the public Awesome Free LLM APIs catalog. The normalized catalog is cached
+in local storage for 24 hours; Refresh fetches current provider details. A
+small curated provider list remains available offline. Entries not confirmed
+to support OpenAI-compatible chat completions cannot be filled directly into
+the API Vault.
 
 With no endpoints configured, the API Vault offers a **Start Free in 30
 Seconds** setup card for Google AI Studio, Groq, OpenRouter's free router,

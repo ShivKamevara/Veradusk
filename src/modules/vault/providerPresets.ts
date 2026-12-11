@@ -95,6 +95,16 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     apiKey: 'local',
   },
   {
+    id: 'freellmapi',
+    name: 'FreeLLMAPI Router (Local localhost:3001)',
+    baseUrl: 'http://localhost:3001/v1',
+    model: '',
+    signupUrl: 'https://github.com/tashfeenahmed/freellmapi',
+    roles: [...allRoles],
+    local: true,
+    apiKey: 'local',
+  },
+  {
     id: 'deepseek',
     name: 'DeepSeek',
     baseUrl: 'https://api.deepseek.com/v1',

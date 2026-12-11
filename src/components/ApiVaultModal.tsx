@@ -1,10 +1,12 @@
-import { useEffect, useRef, useState } from 'react';
-import { Check, Cpu, ExternalLink, FlaskConical, Pencil, Plus, Save, Search, Trash2, X } from 'lucide-react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { BookOpen, Check, Cpu, ExternalLink, FlaskConical, Pencil, Plus, Save, Search, Trash2, X } from 'lucide-react';
 import { apiPool, DEFAULT_MAX_TOKENS } from '../core/apiPool';
 import { getWebLlmStatus, isWebGpuAvailable, setWebLlmEnabled, subscribeWebLlmStatus } from '../core/webLlmProvider';
+import type { FreeApiProvider } from '../modules/vault/FreeApiDirectoryModal';
 import { PROVIDER_PRESETS } from '../modules/vault/providerPresets';
 import type { ApiEndpoint, ApiRole } from '../types';
 
+const FreeApiDirectoryModal = lazy(() => import('../modules/vault/FreeApiDirectoryModal').then((module) => ({ default: module.FreeApiDirectoryModal })));
 const roles: ApiRole[] = ['creative', 'fast_utility', 'architect', 'worker'];
 const freePresetIds = ['google-ai-studio', 'groq-free', 'openrouter-free', 'cerebras-free', 'opencode-zen'];
 
@@ -39,6 +41,7 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
   const [modelSearch, setModelSearch] = useState('');
   const [fetchingModels, setFetchingModels] = useState(false);
   const [selectedPresetId, setSelectedPresetId] = useState('');
+  const [freeDirectoryOpen, setFreeDirectoryOpen] = useState(false);
   const [webLlmStatus, setWebLlmStatus] = useState(getWebLlmStatus);
   const modelFetchId = useRef(0);
 
@@ -69,6 +72,25 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
     setNotice(`${preset.name} preset loaded. Fetching available models…`);
     setError('');
     void fetchModelsFor(preset.baseUrl, preset.apiKey);
+  }
+
+  function fillFromDirectory(provider: FreeApiProvider) {
+    setDraft((current) => ({
+      ...current,
+      name: provider.name,
+      baseUrl: provider.baseUrl,
+      model: provider.modelId,
+      apiKey: '',
+      maxTokens: 4096,
+      roles: ['creative', 'fast_utility', 'architect', 'worker'],
+      enabled: true,
+    }));
+    setSelectedPresetId('');
+    setAvailableModels([]);
+    setModelSearch('');
+    setNotice(`${provider.name} filled from the free API directory. Review provider terms and add your key before saving.`);
+    setError('');
+    setFreeDirectoryOpen(false);
   }
 
   function toggleRole(role: ApiRole) {
@@ -284,10 +306,21 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
                   {PROVIDER_PRESETS.map((preset) => <option key={preset.id} value={preset.id}>{preset.name}</option>)}
                 </select>
               </label>}
+              {!editingId && (
+                <button type="button" onClick={() => setFreeDirectoryOpen(true)} className="inline-flex items-center gap-2 rounded-lg border border-accent/30 bg-accent/5 px-3 py-2 text-xs font-medium text-violet-200 hover:border-accent/60 hover:bg-accent/10">
+                  <BookOpen size={14} />Browse 100+ Free APIs
+                </button>
+              )}
               {!editingId && selectedPreset && (
                 <a href={selectedPreset.signupUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-[11px] text-accent hover:text-violet-200">
                   Sign up / provider docs <ExternalLink size={12} />
                 </a>
+              )}
+              {!editingId && selectedPresetId === 'freellmapi' && (
+                <p className="rounded-lg border border-line bg-panel/70 p-3 text-xs leading-5 text-slate-400">
+                  Docker / desktop quick install for the local router:
+                  <code className="mt-1 block break-all rounded bg-ink px-2 py-1.5 font-mono text-[11px] text-slate-200">curl -fsSL https://freellmapi.co/install.sh | bash</code>
+                </p>
               )}
               <div className="grid gap-3 sm:grid-cols-2">
                 <label className="text-xs text-slate-400">Display name
@@ -392,6 +425,15 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
           <button type="button" onClick={onClose} className="self-end rounded-lg border border-line px-4 py-2 text-sm text-slate-300 hover:bg-white/5">Done</button>
         </footer>
       </section>
+      {freeDirectoryOpen && (
+        <Suspense fallback={<div className="fixed inset-0 z-50 grid place-items-center bg-black/80 text-sm text-slate-300">Loading free API directory…</div>}>
+          <FreeApiDirectoryModal
+            isOpen={freeDirectoryOpen}
+            onClose={() => setFreeDirectoryOpen(false)}
+            onSelect={fillFromDirectory}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }
