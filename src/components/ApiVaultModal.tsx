@@ -1,10 +1,12 @@
-import { useRef, useState } from 'react';
-import { Check, ExternalLink, FlaskConical, Pencil, Plus, Save, Search, Trash2, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { Check, Cpu, ExternalLink, FlaskConical, Pencil, Plus, Save, Search, Trash2, X } from 'lucide-react';
 import { apiPool, DEFAULT_MAX_TOKENS } from '../core/apiPool';
+import { getWebLlmStatus, isWebGpuAvailable, setWebLlmEnabled, subscribeWebLlmStatus } from '../core/webLlmProvider';
 import { PROVIDER_PRESETS } from '../modules/vault/providerPresets';
 import type { ApiEndpoint, ApiRole } from '../types';
 
 const roles: ApiRole[] = ['creative', 'fast_utility', 'architect', 'worker'];
+const freePresetIds = ['google-ai-studio', 'groq-free', 'openrouter-free', 'cerebras-free', 'opencode-zen'];
 
 const emptyDraft = (): ApiEndpoint => ({
   id: '',
@@ -37,7 +39,10 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
   const [modelSearch, setModelSearch] = useState('');
   const [fetchingModels, setFetchingModels] = useState(false);
   const [selectedPresetId, setSelectedPresetId] = useState('');
+  const [webLlmStatus, setWebLlmStatus] = useState(getWebLlmStatus);
   const modelFetchId = useRef(0);
+
+  useEffect(() => subscribeWebLlmStatus(setWebLlmStatus), []);
 
   if (!isOpen) return null;
 
@@ -55,6 +60,7 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
       name: preset.name,
       baseUrl: preset.baseUrl,
       model: preset.model,
+      maxTokens: 4096,
       roles: [...preset.roles],
       apiKey: preset.apiKey,
     }));
@@ -196,6 +202,7 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
   }
 
   const selectedPreset = PROVIDER_PRESETS.find((preset) => preset.id === selectedPresetId);
+  const webGpuAvailable = isWebGpuAvailable();
 
   return (
     <div className="fixed inset-0 z-40 overflow-y-auto bg-black/75 p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="api-vault-title">
@@ -212,6 +219,60 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
         </header>
         <div className="grid gap-6 p-6 lg:grid-cols-[1fr_0.9fr]">
           <div className="space-y-5">
+            <section className="rounded-xl border border-accent/25 bg-accent/5 p-4">
+              <div className="flex items-start gap-3">
+                <span className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-accent/15 text-accent"><Cpu size={17} /></span>
+                <div className="min-w-0 flex-1">
+                  <h3 className="text-sm font-semibold text-white">Built-in Browser AI · No API Key</h3>
+                  <p className="mt-1 text-xs leading-5 text-slate-400">Run a small language model locally with WebGPU. Model weights are downloaded to this browser; prompts stay on your device.</p>
+                </div>
+                <label className="flex shrink-0 items-center gap-2 text-xs text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={webLlmStatus.enabled}
+                    disabled={!webGpuAvailable}
+                    onChange={(event) => void setWebLlmEnabled(event.target.checked)}
+                    className="accent-violet-400"
+                    aria-label="Enable Built-in Browser AI (No API Key)"
+                  />
+                  Enable Built-in Browser AI (No API Key)
+                </label>
+              </div>
+              {!webGpuAvailable ? (
+                <p className="mt-3 rounded-lg border border-amber-300/15 bg-amber-300/5 p-2.5 text-xs leading-5 text-amber-200">WebGPU is not available in this browser or device. Try a current WebGPU-enabled browser or configure a provider below.</p>
+              ) : (
+                <>
+                  <p aria-live="polite" className={`mt-3 text-xs ${webLlmStatus.state === 'error' || webLlmStatus.state === 'unsupported' ? 'text-rose-300' : 'text-slate-400'}`}>{webLlmStatus.message}</p>
+                  {webLlmStatus.state === 'loading' && (
+                    <div className="mt-2">
+                      <div className="h-2 overflow-hidden rounded-full bg-ink">
+                        <div className="h-full rounded-full bg-accent transition-[width]" style={{ width: `${webLlmStatus.progress}%` }} />
+                      </div>
+                      <p className="mt-1 text-right text-[10px] text-slate-500">{webLlmStatus.progress}%</p>
+                    </div>
+                  )}
+                  {webLlmStatus.enabled && <p className="mt-2 break-all text-[10px] text-slate-600">Model: {webLlmStatus.modelId}</p>}
+                </>
+              )}
+            </section>
+            {endpoints.length === 0 && !editingId && (
+              <section className="rounded-xl border border-mint/20 bg-mint/[0.04] p-4">
+                <h3 className="text-sm font-semibold text-white">Start Free in 30 Seconds</h3>
+                <p className="mt-1 text-xs text-slate-400">Choose a free-tier provider to prefill a 4,096-token setup, then get a key directly from its provider.</p>
+                <div className="mt-3 space-y-2">
+                  {freePresetIds.map((id) => {
+                    const preset = PROVIDER_PRESETS.find((item) => item.id === id);
+                    if (!preset) return null;
+                    return (
+                      <div key={preset.id} className="flex items-center justify-between gap-2 rounded-lg border border-line bg-ink/50 px-3 py-2">
+                        <button type="button" onClick={() => useQuickPreset(preset.id)} className="min-w-0 truncate text-left text-xs font-medium text-slate-200 hover:text-white">{preset.name} <span className="text-slate-600">· {preset.model}</span></button>
+                        <a href={preset.signupUrl} target="_blank" rel="noreferrer" className="inline-flex shrink-0 items-center gap-1 text-[10px] text-accent hover:text-violet-200">Get Free Key <ExternalLink size={11} /></a>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
             <form onSubmit={(event) => void saveDraft(event)} className="space-y-3 rounded-xl border border-line bg-ink/60 p-4">
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-semibold text-white">{editingId ? 'Edit endpoint' : 'Add endpoint'}</h3>

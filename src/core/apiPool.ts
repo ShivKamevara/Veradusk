@@ -65,6 +65,11 @@ export interface StreamOptions {
   onToolCalls?: (calls: ApiToolCall[]) => void;
 }
 
+export interface OfflineChatFallback {
+  isEnabled(): boolean;
+  streamChat(messages: ApiChatMessage[], signal?: AbortSignal, options?: StreamOptions): ReadableStream<string>;
+}
+
 export const DEFAULT_MAX_TOKENS = 2048;
 
 const EMPTY_METRICS = (): EndpointMetrics => ({
@@ -116,6 +121,11 @@ function extractContent(chunk: ChatCompletionChunk): string {
 export class ApiPool {
   private endpoints: ApiEndpoint[] = [];
   private readonly metrics = new Map<string, EndpointMetrics>();
+  private offlineFallback: OfflineChatFallback | null = null;
+
+  setOfflineFallback(fallback: OfflineChatFallback | null): void {
+    this.offlineFallback = fallback;
+  }
 
   configure(endpoints: ApiEndpoint[]): void {
     this.endpoints = endpoints.map((endpoint) => ({ ...endpoint, roles: [...endpoint.roles] }));
@@ -194,7 +204,13 @@ export class ApiPool {
         (!options.requireVision || endpoint.supportsVision === true) &&
         (this.metrics.get(endpoint.id)?.cooldownUntil ?? 0) <= Date.now(),
     );
-    if (candidates.length === 0) {
+    const useOfflineFallback = Boolean(
+      this.offlineFallback?.isEnabled() &&
+      !options.endpointId &&
+      !options.requireVision &&
+      !options.tools?.length,
+    );
+    if (candidates.length === 0 && !useOfflineFallback) {
       return new ReadableStream({
         start(controller) {
           controller.error(new Error(`No enabled, available endpoint is assigned to the "${role}" role.`));
@@ -206,6 +222,11 @@ export class ApiPool {
       start: async (controller) => {
         cryptoVault.setActivity('ai-stream', true);
         try {
+          if (candidates.length === 0 && useOfflineFallback && this.offlineFallback) {
+            await this.pipeOfflineFallback(this.offlineFallback, messages, signal, options, controller);
+            controller.close();
+            return;
+          }
           const failures: string[] = [];
           for (const endpoint of candidates) {
             if (signal?.aborted) {
@@ -278,12 +299,39 @@ export class ApiPool {
               failures.push(`${endpoint.name}: ${metrics.lastError}`);
             }
           }
+          if (useOfflineFallback && this.offlineFallback) {
+            await this.pipeOfflineFallback(this.offlineFallback, messages, signal, options, controller);
+            controller.close();
+            return;
+          }
           controller.error(new Error(`All configured endpoints failed. ${failures.join(' | ')}`));
         } finally {
           cryptoVault.setActivity('ai-stream', false);
         }
       },
     });
+  }
+
+  private async pipeOfflineFallback(
+    fallback: OfflineChatFallback,
+    messages: ApiChatMessage[],
+    signal: AbortSignal | undefined,
+    options: StreamOptions,
+    controller: ReadableStreamDefaultController<string>,
+  ): Promise<void> {
+    if (signal?.aborted) throw new DOMException('The request was cancelled.', 'AbortError');
+    const reader = fallback.streamChat(messages, signal, options).getReader();
+    try {
+      while (true) {
+        if (signal?.aborted) throw new DOMException('The request was cancelled.', 'AbortError');
+        const { value, done } = await reader.read();
+        if (done) return;
+        controller.enqueue(value);
+      }
+    } finally {
+      if (signal?.aborted) await reader.cancel();
+      reader.releaseLock();
+    }
   }
 
   private async readEventStream(

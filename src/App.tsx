@@ -25,6 +25,7 @@ import { ProfileModal } from './components/ProfileModal';
 import { VaultSettingsModal } from './components/VaultSettingsModal';
 import { apiPool } from './core/apiPool';
 import { cryptoVault, type VaultSettings } from './core/cryptoVault';
+import { getWebLlmStatus, subscribeWebLlmStatus, webLlmProvider, type WebLlmStatus } from './core/webLlmProvider';
 import { CharacterStudioModal } from './modules/characterStudio/CharacterStudioModal';
 import { createCharacterCard } from './modules/characterStudio/cardCodec';
 import { DevSwarmWorkspace } from './modules/devSwarm';
@@ -98,6 +99,7 @@ export default function App() {
   const [memoryTarget, setMemoryTarget] = useState<{ characterId: string; characterName: string } | null>(null);
   const [studioCharacter, setStudioCharacter] = useState<CharacterCardV2>(createCharacterCard());
   const [endpoints, setEndpoints] = useState<ApiEndpoint[]>([]);
+  const [webLlmStatus, setWebLlmStatus] = useState<WebLlmStatus>(getWebLlmStatus);
   const [profile, setProfile] = useState<LocalUserProfile>(createDefaultProfile);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [characters, setCharacters] = useState<CharacterCardV2[]>([]);
@@ -110,6 +112,8 @@ export default function App() {
 
   useEffect(() => {
     let active = true;
+    apiPool.setOfflineFallback(webLlmProvider);
+    const unsubscribeWebLlm = subscribeWebLlmStatus(setWebLlmStatus);
     void (async () => {
       try {
         const [initialized, settings] = await Promise.all([
@@ -135,7 +139,10 @@ export default function App() {
         }
       }
     })();
-    return () => { active = false; };
+    return () => {
+      active = false;
+      unsubscribeWebLlm();
+    };
   }, []);
 
   const clearVaultSession = useCallback(() => {
@@ -488,7 +495,7 @@ export default function App() {
               {messages.length === 0 && (
                 <div className="mt-8 rounded-2xl border border-dashed border-line bg-panel/40 p-6 sm:p-8">
                   <div className="flex items-center gap-2 text-sm font-medium text-slate-200"><MessageSquareText size={17} className="text-accent" />Start a new conversation</div>
-                  <p className="mt-2 max-w-xl text-sm leading-6 text-slate-500">Prompts and replies are encrypted in your local vault. Choose an API endpoint assigned to the <span className="text-slate-300">{currentMode.role.replace('_', ' ')}</span> role to begin.</p>
+                  <p className="mt-2 max-w-xl text-sm leading-6 text-slate-500">Prompts and replies are encrypted in your local vault. Configure an API endpoint for the <span className="text-slate-300">{currentMode.role.replace('_', ' ')}</span> role or enable the no-key Browser AI in your API Vault.</p>
                   <button type="button" onClick={() => setApiModalOpen(true)} className="mt-4 inline-flex items-center gap-2 rounded-lg border border-line px-3 py-2 text-xs text-slate-300 hover:border-accent/40 hover:text-white"><KeyRound size={14} />Configure your API pool</button>
                 </div>
               )}
@@ -520,7 +527,9 @@ export default function App() {
               </form>
               <div className="mt-2 flex flex-wrap items-center justify-between gap-2 px-1 text-[10px] text-slate-600">
                 <span>Enter to send · Shift + Enter for a new line · Provider requests leave your browser</span>
-                <span>{endpoints.length === 0 ? 'No API configured' : `${enabledCount} endpoint${enabledCount === 1 ? '' : 's'} enabled${latestHealth ? ` · ${latestHealth.endpoint.name}: ${latestHealth.metrics.latencyMs} ms` : ''}`}</span>
+                <span>{endpoints.length === 0
+                  ? webLlmStatus.state === 'ready' ? 'Browser AI ready · no API key' : webLlmStatus.state === 'loading' ? `Browser AI loading · ${webLlmStatus.progress}%` : webLlmStatus.enabled ? 'Browser AI enabled' : 'No API configured'
+                  : `${enabledCount} endpoint${enabledCount === 1 ? '' : 's'} enabled${latestHealth ? ` · ${latestHealth.endpoint.name}: ${latestHealth.metrics.latencyMs} ms` : ''}`}</span>
               </div>
               {chatError && <p aria-live="polite" className="mt-2 flex items-center gap-1.5 text-xs text-rose-300"><ChevronLeft size={13} />{chatError}</p>}
             </div>

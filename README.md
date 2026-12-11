@@ -61,6 +61,17 @@ their setup pages; selecting any preset requests its available model IDs.
 Local Ollama and LM Studio / Jan presets use a placeholder `local` key and
 require the local model server to be running with browser access enabled.
 
+With no endpoints configured, the API Vault offers a **Start Free in 30
+Seconds** setup card for Google AI Studio, Groq, OpenRouter's free router,
+Cerebras, and OpenCode Zen. These presets prefill a 4,096-token output limit
+and link directly to provider key setup. Alternatively, enable **Built-in
+Browser AI** to download the small Llama 3.2 3B model for local WebGPU
+inference. The weights are cached by the browser; prompts are processed on
+device and are not sent to a cloud inference provider. This option requires
+WebGPU support and enough device memory, and the first model download may be
+large. If no configured endpoint can serve a request, enabled Browser AI is
+used as the fallback; it does not support vision or function tools.
+
 ## Temporal memory
 
 Roleplay can extract entities and time-bounded facts after a turn using the
