@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { apiPool, type ApiChatMessage } from '../../core/apiPool';
+import { getCachedResponse, getFastUtilityModelHash, setCachedResponse } from '../../core/responseCache';
 import { loadGraph, normalizeKeywords, saveGraph } from './graphStore';
 import type { EntityNode, ExtractionInput, FactEdge, TemporalGraph } from './types';
 
@@ -29,6 +30,13 @@ export interface ExtractionOptions {
   onError?: (error: Error) => void;
 }
 
+interface ExtractionCompletion {
+  raw: string;
+  cachePrompt: string;
+  modelHash?: string;
+  wasCached: boolean;
+}
+
 function parseJsonObject(raw: string): unknown {
   const fenced = raw.replace(/```(?:json)?/gi, '').replace(/```/g, '');
   const start = fenced.indexOf('{');
@@ -37,7 +45,11 @@ function parseJsonObject(raw: string): unknown {
   return JSON.parse(fenced.slice(start, end + 1)) as unknown;
 }
 
-async function completeExtraction(graph: TemporalGraph, options: ExtractionOptions, inputs: ExtractionInput[]): Promise<string> {
+async function completeExtraction(
+  graph: TemporalGraph,
+  options: ExtractionOptions,
+  inputs: ExtractionInput[],
+): Promise<ExtractionCompletion> {
   const transcript = inputs.map((input) => `${input.role === 'assistant' ? 'Assistant' : input.role === 'system' ? 'System' : 'User'}: ${input.content.slice(0, 20_000)}`).join('\n');
   const messages: ApiChatMessage[] = [
     {
@@ -49,16 +61,24 @@ async function completeExtraction(graph: TemporalGraph, options: ExtractionOptio
       content: `Character/workspace: ${options.characterId} / ${options.workspaceId}\nExisting facts:\n${graph.edges.filter((edge) => edge.invalidAt === null).slice(-30).map((edge) => edge.fact).join('\n') || '(none)'}\n\nTranscript:\n${transcript}`,
     },
   ];
+  if (options.signal?.aborted) throw new DOMException('The request was cancelled.', 'AbortError');
+  const maxTokens = options.maxTokens ?? 800;
+  const cachePrompt = JSON.stringify({ messages, maxTokens });
+  const modelHash = await getFastUtilityModelHash(options.endpointId);
+  if (modelHash) {
+    const cached = await getCachedResponse('fast-utility', cachePrompt, modelHash);
+    if (cached !== undefined) return { raw: cached, cachePrompt, modelHash, wasCached: true };
+  }
   const stream = apiPool.streamChat('fast_utility', messages, options.signal, {
     endpointId: options.endpointId,
-    maxTokens: options.maxTokens ?? 800,
+    maxTokens,
   });
   const reader = stream.getReader();
   let output = '';
   try {
     while (true) {
       const result = await reader.read();
-      if (result.done) return output;
+      if (result.done) return { raw: output, cachePrompt, ...(modelHash ? { modelHash } : {}), wasCached: false };
       output += result.value ?? '';
       if (output.length > 100_000) { await reader.cancel(); throw new Error('Extractor response exceeded size limit.'); }
     }
@@ -146,8 +166,11 @@ export class TemporalMemoryExtractor {
       graph.episodes = graph.episodes.slice(-500);
       await saveGraph(graph);
 
-      const raw = await completeExtraction(graph, { ...options, signal: controller.signal }, inputs);
-      const parsed = extractionSchema.parse(parseJsonObject(raw));
+      const completion = await completeExtraction(graph, { ...options, signal: controller.signal }, inputs);
+      const parsed = extractionSchema.parse(parseJsonObject(completion.raw));
+      if (completion.modelHash && !completion.wasCached) {
+        await setCachedResponse('fast-utility', completion.cachePrompt, completion.modelHash, completion.raw);
+      }
       let changed = false;
       const nowExtracted = new Date().toISOString();
       const episodeIds = graph.episodes.slice(-inputs.length).map((episode) => episode.id);

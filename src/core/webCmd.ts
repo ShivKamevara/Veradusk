@@ -1,4 +1,5 @@
 import type { ApiToolDefinition } from './apiPool';
+import { getCachedResponse, hashModelIdentity, setCachedResponse } from './responseCache';
 import { loadGraph } from '../modules/memory/graphStore';
 import { retrieveContext } from '../modules/memory/retrieval';
 
@@ -252,6 +253,11 @@ function markdownFromHtml(html: string): string {
 
 async function fetchPage(rawUrl: string, limit: number): Promise<string> {
   const url = publicHttpUrl(rawUrl);
+  url.hash = '';
+  const cachePrompt = JSON.stringify({ url: url.toString(), charLimit: limit });
+  const modelHash = await hashModelIdentity('veradusk-web-markdown-v1');
+  const cached = await getCachedResponse('web-fetch', cachePrompt, modelHash);
+  if (cached !== undefined) return cached;
   const candidates = [
     url.toString(),
     githubRawFallback(url),
@@ -262,7 +268,11 @@ async function fetchPage(rawUrl: string, limit: number): Promise<string> {
     try {
       const body = await fetchBoundedText(candidate);
       const content = /<\/?[a-z][\s\S]*>/i.test(body) ? markdownFromHtml(body) : body;
-      if (content.trim()) return truncate(content, limit);
+      if (content.trim()) {
+        const markdown = truncate(content, limit);
+        await setCachedResponse('web-fetch', cachePrompt, modelHash, markdown, 15 * 60 * 1_000);
+        return markdown;
+      }
       failures.push(`${candidate}: empty response`);
     } catch (error) {
       failures.push(`${candidate}: ${error instanceof Error ? error.message : 'request failed'}`);

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { apiPool, type ApiChatMessage, type StreamOptions } from '../../core/apiPool';
+import { getCachedResponse, getFastUtilityModelHash, setCachedResponse } from '../../core/responseCache';
 import type { CharacterCardV2 } from '../../types';
 import { createCharacterCard, parseCharacterCard } from './cardCodec';
 
@@ -222,7 +223,7 @@ export async function enhanceExamples(card: CharacterCardV2): Promise<string> {
 }
 
 export async function scrubContradictions(card: CharacterCardV2): Promise<ContradictionIssue[]> {
-  const raw = await complete('fast_utility', [
+  const messages: ApiChatMessage[] = [
     {
       role: 'system',
       content: [
@@ -233,9 +234,15 @@ export async function scrubContradictions(card: CharacterCardV2): Promise<Contra
       ].join(' '),
     },
     { role: 'user', content: JSON.stringify(card.data) },
-  ], { maxTokens: 1200 });
+  ];
+  const maxTokens = 1200;
+  const cachePrompt = JSON.stringify({ messages, maxTokens });
+  const modelHash = await getFastUtilityModelHash();
+  const cached = modelHash ? await getCachedResponse('fast-utility', cachePrompt, modelHash) : undefined;
+  const raw = cached ?? await complete('fast_utility', messages, { maxTokens });
   const parsed = contradictionSchema.safeParse(extractJson(raw));
   if (!parsed.success) throw new Error('The contradiction audit returned an invalid result.');
+  if (modelHash && cached === undefined) await setCachedResponse('fast-utility', cachePrompt, modelHash, raw);
   return parsed.data.issues.map((issue, index) => ({ ...issue, id: `issue-${index}` }));
 }
 

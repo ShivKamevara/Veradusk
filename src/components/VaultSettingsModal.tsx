@@ -1,6 +1,7 @@
 import { useState } from 'react';
-import { LockKeyhole, ShieldCheck, X } from 'lucide-react';
+import { LockKeyhole, ShieldCheck, Trash2, X } from 'lucide-react';
 import type { VaultSettings } from '../core/cryptoVault';
+import { clearUtilityResponseCache } from '../core/responseCache';
 
 const timeoutOptions = [
   { value: 0, label: 'Until Tab Closed (Never auto-lock while open)' },
@@ -46,6 +47,20 @@ export function VaultSettingsModal({
     }
   }
 
+  async function clearCache() {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      await clearUtilityResponseCache();
+      setNotice('Utility response cache cleared.');
+    } catch (cacheError) {
+      setError(cacheError instanceof Error ? cacheError.message : 'Unable to clear the response cache.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="fixed inset-0 z-40 overflow-y-auto bg-black/75 p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="vault-settings-title">
       <section className="mx-auto my-8 w-full max-w-xl rounded-2xl border border-line bg-panel shadow-2xl shadow-black/60">
@@ -75,6 +90,18 @@ export function VaultSettingsModal({
             </select>
             <span className="mt-2 block text-xs leading-5 text-slate-500">Activity resets the timer. Auto-lock pauses while an AI response or speech playback is active.</span>
           </label>
+
+          <section className="rounded-xl border border-line bg-ink/50 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-medium text-white">Utility response cache</h3>
+                <p className="mt-1 max-w-sm text-xs leading-5 text-slate-500">Repeated fast-utility results and cleaned public web pages are cached in encrypted IndexedDB. Utility results expire after 24 hours; fetched pages after 15 minutes.</p>
+              </div>
+              <button type="button" disabled={busy} onClick={() => void clearCache()} className="inline-flex items-center gap-2 rounded-lg border border-line px-3 py-2 text-xs text-slate-200 hover:border-rose-400/40 hover:text-rose-200 disabled:opacity-40">
+                <Trash2 size={14} />Clear Cache
+              </button>
+            </div>
+          </section>
 
           <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-line bg-ink/50 p-4">
             <input

@@ -52,6 +52,7 @@ export function McpManagerModal({ isOpen, onClose, client = mcpClient }: McpMana
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [context7ApiKey, setContext7ApiKey] = useState('');
 
   useEffect(() => {
     if (!isOpen) return;
@@ -66,6 +67,52 @@ export function McpManagerModal({ isOpen, onClose, client = mcpClient }: McpMana
 
   function refresh() {
     setServers(client.getServers());
+  }
+
+  async function discoverAndEnableContext7Tools(serverId: string): Promise<number> {
+    const tools = await client.discoverTools(serverId);
+    for (const tool of tools) {
+      if (!tool.enabled) await client.setToolEnabled(serverId, tool.name, true);
+    }
+    return tools.length;
+  }
+
+  async function addContext7Preset() {
+    setBusy(true);
+    setError('');
+    setNotice('');
+    try {
+      const currentServers = await client.load();
+      setServers(currentServers);
+      const existing = currentServers.find((server) => server.url.replace(/\/+$/, '') === 'https://mcp.context7.com/mcp');
+      if (existing) {
+        const toolCount = await discoverAndEnableContext7Tools(existing.id);
+        refresh();
+        setNotice(`Context7 is configured; ${toolCount} tools are ready. Each invocation still requires your approval.`);
+        return;
+      }
+      const server = await client.addServer({
+        name: 'Context7 Live Docs',
+        url: 'https://mcp.context7.com/mcp',
+        headers: context7ApiKey.trim() ? { CONTEXT7_API_KEY: context7ApiKey.trim() } : {},
+        requireApproval: true,
+        enabled: true,
+      });
+      setContext7ApiKey('');
+      let toolCount = 0;
+      try {
+        toolCount = await discoverAndEnableContext7Tools(server.id);
+      } catch (discoveryError) {
+        refresh();
+        throw new Error(`Context7 was added, but tool discovery failed: ${discoveryError instanceof Error ? discoveryError.message : 'request failed'}`);
+      }
+      refresh();
+      setNotice(`Context7 Live Docs added over Streamable HTTP; ${toolCount} tools are ready. Each invocation still requires your approval.`);
+    } catch (presetError) {
+      setError(presetError instanceof Error ? presetError.message : 'Unable to add the Context7 preset.');
+    } finally {
+      setBusy(false);
+    }
   }
 
   function editServer(server: McpServerConfig) {
@@ -177,6 +224,21 @@ export function McpManagerModal({ isOpen, onClose, client = mcpClient }: McpMana
             <X size={20} />
           </button>
         </header>
+
+        <section className="border-b border-line bg-accent/[0.03] px-6 py-4">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div className="min-w-[14rem] flex-1">
+              <h3 className="text-sm font-semibold text-white">Built-in MCP Presets</h3>
+              <p className="mt-1 text-xs leading-5 text-slate-400">Add current library documentation tools. Context7 uses Streamable HTTP; server access and tool calls remain subject to your approval settings.</p>
+            </div>
+            <label className="min-w-[12rem] flex-1 text-[11px] text-slate-400 sm:max-w-xs">Context7 API key <span className="text-slate-600">(optional)</span>
+              <input type="password" autoComplete="off" value={context7ApiKey} onChange={(event) => setContext7ApiKey(event.target.value)} disabled={busy} placeholder="Stored encrypted with MCP settings" className="mt-1 w-full rounded-lg border border-line bg-ink px-3 py-2 text-xs text-white disabled:opacity-50" />
+            </label>
+            <button type="button" onClick={() => void addContext7Preset()} disabled={busy} className="inline-flex shrink-0 items-center gap-2 rounded-lg border border-accent/30 bg-accent/10 px-3 py-2 text-xs font-medium text-violet-200 hover:bg-accent/15 disabled:opacity-40">
+              <Plus size={14} />Add Context7 Live Docs (mcp.context7.com)
+            </button>
+          </div>
+        </section>
 
         <div className="grid gap-6 p-6 lg:grid-cols-[0.8fr_1.2fr]">
           <form onSubmit={(event) => void saveDraft(event)} className="space-y-3 rounded-xl border border-line bg-ink/60 p-4">

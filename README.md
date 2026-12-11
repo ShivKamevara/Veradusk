@@ -134,6 +134,15 @@ stored in the encrypted vault. Enabled tools are offered through compatible
 model function calling, but each invocation always requires explicit user
 approval. Tool descriptions, arguments, and results are treated as untrusted
 data. Remote MCP servers receive the arguments approved for their tools.
+The MCP Manager includes a **Context7 Live Docs** preset for
+`https://mcp.context7.com/mcp`; it discovers and enables the available tools,
+while keeping per-invocation approval enabled. Its optional
+`CONTEXT7_API_KEY` header is stored in the encrypted MCP registry.
+
+Repeated contradiction audits and temporal fact extractions use a normalized
+prompt/model-keyed response cache in encrypted IndexedDB, with a 24-hour TTL.
+Successful `/fetch` URL-to-Markdown results are cached for 15 minutes. Clear
+these entries from **Vault Settings → Clear Cache**.
 
 Web Commands provide zero-token local `/slash` actions in Roleplay and Dev
 Swarm, including `/grep`, `/outline`, `/mem`, `/fetch`, and `/gh`. Their results
