@@ -133,5 +133,5 @@ export interface ChatMessage {
   model?: string;
   characterId?: string;
   characterName?: string;
-  kind?: 'dialogue' | 'narrator';
+  kind?: 'dialogue' | 'narrator' | 'webcmd';
 }

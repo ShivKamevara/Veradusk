@@ -93,6 +93,14 @@ model function calling, but each invocation always requires explicit user
 approval. Tool descriptions, arguments, and results are treated as untrusted
 data. Remote MCP servers receive the arguments approved for their tools.
 
+Web Commands provide zero-token local `/slash` actions in Roleplay and Dev
+Swarm, including `/grep`, `/outline`, `/mem`, `/fetch`, and `/gh`. Their results
+are bounded before display or model context injection; models can also invoke
+the read-only `web_cmd` tool when making a targeted lookup. `/fetch` only
+accepts public HTTP(S) hosts and uses direct browser requests with public
+read-only fallbacks. Dev Swarm's **Token Saver: Outline Only** sends file
+signatures instead of full attached source.
+
 ## Vault unlock behavior
 
 The default auto-lock interval is **Until Tab Closed**. Optional idle intervals

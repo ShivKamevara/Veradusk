@@ -467,7 +467,7 @@ export default function App() {
             onSaveCharacter={(character) => saveCharacters(character)}
           />
         ) : mode === 'dev' ? (
-          <DevSwarmWorkspace developerPreferences={profile.developerPreferences} />
+          <DevSwarmWorkspace developerPreferences={profile.developerPreferences} characters={characters} />
         ) : (
         <section className="flex min-h-0 flex-1 flex-col">
           <div className="mx-auto w-full max-w-4xl px-5 pb-2 pt-8 sm:px-8">

@@ -1,4 +1,5 @@
 import { apiPool, type ApiChatMessage } from '../../core/apiPool';
+import type { WebCmdContext } from '../../core/webCmd';
 import type { ApiEndpoint, ApiRole } from '../../types';
 import { streamChatWithMcpTools } from '../mcp';
 
@@ -49,6 +50,7 @@ export interface OrchestrationOptions {
   endpointIds?: string[];
   maxTokens?: number;
   signal?: AbortSignal;
+  webCmdContext?: WebCmdContext;
 }
 
 function buildContextPrompt(prompt: string, files: SwarmFileContext[]): string {
@@ -70,6 +72,7 @@ export async function streamOne(
   signal: AbortSignal | undefined,
   maxTokens: number | undefined,
   onChunk: (chunk: string, content: string) => void,
+  webCmdContext?: WebCmdContext,
 ): Promise<FanoutResult> {
   if (!endpoint.enabled) {
     throw new Error(`Endpoint "${endpoint.name}" is disabled.`);
@@ -86,6 +89,7 @@ export async function streamOne(
       endpointId: endpoint.id,
       signal,
       maxTokens,
+      webCmdContext,
       onText: (nextContent) => {
         if (firstChunkAt === undefined && nextContent) firstChunkAt = performance.now();
         content = nextContent;
@@ -181,6 +185,7 @@ export async function fanOut(
       options.signal,
       options.maxTokens,
       (_chunk, content) => onUpdate?.({ ...initial, status: 'streaming', content, latencyMs: 0, tokenCount: estimateTokens(content) }),
+      { ...options.webCmdContext, files },
     );
     onUpdate?.(result);
     return result;
@@ -255,7 +260,7 @@ export async function runPipeline(
       (_chunk, nextContent) => {
         const streamed: PipelineStage = { ...stage, content: nextContent, tokenCount: estimateTokens(nextContent) };
         onUpdate?.(streamed);
-      });
+      }, { ...options.webCmdContext, files });
     const finished: PipelineStage = {
       ...stage,
       status: result.status === 'complete' ? 'complete' : result.status,
@@ -295,6 +300,7 @@ export async function synthesizePipeline(
     endpointId: endpoint.id,
     signal: options.signal,
     maxTokens: options.maxTokens,
+    webCmdContext: options.webCmdContext,
   });
 }
 
