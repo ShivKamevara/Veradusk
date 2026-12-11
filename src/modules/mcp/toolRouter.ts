@@ -15,10 +15,24 @@ import { mcpClient, type JsonObject } from './mcpClient';
 export interface McpChatOptions {
   endpointId?: string;
   maxTokens?: number;
+  tokenBudget?: number;
+  initialInputTokensAlreadyCounted?: boolean;
   signal?: AbortSignal;
   maxToolRounds?: number;
   onText?: (text: string) => void;
+  onTokenUsage?: (tokens: number) => void;
+  onToolTrace?: (entry: ToolCallTraceEntry) => void;
   webCmdContext?: WebCmdContext;
+}
+
+export interface ToolCallTraceEntry {
+  id: string;
+  toolName: string;
+  arguments: string;
+  result: string;
+  status: 'complete' | 'denied' | 'error';
+  startedAt: string;
+  completedAt: string;
 }
 
 function isJsonObject(value: unknown): value is JsonObject {
@@ -43,6 +57,23 @@ function getWebCmdArguments(args: JsonObject): { command: string; arg: string } 
     throw new Error('web_cmd requires string fields named "cmd" and "arg".');
   }
   return { command: args.cmd, arg: args.arg };
+}
+
+function estimateTokens(text: string): number {
+  return text ? Math.max(1, Math.ceil(text.length / 4)) : 0;
+}
+
+function estimateMessageTokens(messages: ApiChatMessage[]): number {
+  const characters = messages.reduce((total, message) => {
+    const body = typeof message.content === 'string'
+      ? message.content
+      : Array.isArray(message.content)
+        ? message.content.map((part) => part.type === 'text' ? part.text : part.image_url.url).join('')
+        : '';
+    const tools = message.tool_calls?.map((call) => `${call.function.name}${call.function.arguments}`).join('') ?? '';
+    return total + body.length + tools.length + 12;
+  }, 0);
+  return Math.max(1, Math.ceil(characters / 4));
 }
 
 async function requestApproval(call: ApiToolCall, args: JsonObject): Promise<boolean> {
@@ -77,78 +108,154 @@ export async function streamChatWithMcpTools(
   const maxToolRounds = Math.max(0, Math.min(5, Math.floor(options.maxToolRounds ?? 3)));
   let toolRounds = 0;
   let fullText = '';
+  let tokenUsage = 0;
+  let firstRound = true;
+  const requestController = new AbortController();
+  const abortRequest = () => requestController.abort();
+  options.signal?.addEventListener('abort', abortRequest, { once: true });
 
-  while (true) {
-    const calls: ApiToolCall[] = [];
-    let roundText = '';
-    const reader = apiPool.streamChat(role, messages, options.signal, {
-      endpointId: options.endpointId,
-      maxTokens: options.maxTokens,
-      ...(tools.length
-        ? {
-            tools,
-            onToolCalls: (requestedCalls) => calls.push(...requestedCalls),
-          }
-        : {}),
-    }).getReader();
-    try {
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        roundText += value;
-        options.onText?.(`${fullText}${roundText}`);
+  try {
+    while (true) {
+        if (options.signal?.aborted) throw new DOMException('The request was cancelled.', 'AbortError');
+        const inputTokens = firstRound && options.initialInputTokensAlreadyCounted
+          ? 0
+          : estimateMessageTokens(messages);
+        firstRound = false;
+        const remaining = options.tokenBudget === undefined
+          ? options.maxTokens
+          : options.tokenBudget - tokenUsage - inputTokens;
+        if (remaining !== undefined && remaining < 1) {
+          throw new Error('Max token budget reached before the next model round.');
+        }
+        const requestMaxTokens = remaining === undefined
+          ? options.maxTokens
+          : Math.max(1, Math.min(remaining, options.maxTokens ?? remaining));
+        tokenUsage += inputTokens;
+        options.onTokenUsage?.(tokenUsage);
+        const calls: ApiToolCall[] = [];
+        let roundText = '';
+        const reader = apiPool.streamChat(role, messages, requestController.signal, {
+          endpointId: options.endpointId,
+          maxTokens: requestMaxTokens,
+          ...(tools.length
+            ? {
+                tools,
+                onToolCalls: (requestedCalls) => calls.push(...requestedCalls),
+              }
+            : {}),
+        }).getReader();
+        let budgetReached = false;
+        try {
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            roundText += value;
+            options.onText?.(`${fullText}${roundText}`);
+            const reported = tokenUsage + estimateTokens(roundText);
+            options.onTokenUsage?.(reported);
+            if (options.tokenBudget !== undefined && reported >= options.tokenBudget) {
+              budgetReached = true;
+              requestController.abort();
+              break;
+            }
+        }
+        } catch (error) {
+          if (!budgetReached) throw error;
+        } finally {
+          reader.releaseLock();
       }
-    } finally {
-      reader.releaseLock();
-    }
 
-    fullText += roundText;
-    if (calls.length === 0) return fullText;
-    if (toolRounds >= maxToolRounds) {
-      throw new Error(`The model requested another MCP tool call after the ${maxToolRounds}-round approval limit.`);
-    }
-    toolRounds += 1;
-    messages.push({ role: 'assistant', content: roundText || null, tool_calls: calls });
+        if (budgetReached) throw new Error('Max token budget reached during model generation.');
+        fullText += roundText;
+        const callTokens = calls.reduce((sum, call) => sum + estimateTokens(`${call.function.name}${call.function.arguments}`), 0);
+        tokenUsage += estimateTokens(roundText) + callTokens;
+        options.onTokenUsage?.(tokenUsage);
+        if (calls.length === 0) return fullText;
+        if (options.tokenBudget !== undefined && tokenUsage >= options.tokenBudget) {
+          for (const call of calls) {
+            options.onToolTrace?.({
+              id: crypto.randomUUID(),
+              toolName: call.function.name,
+              arguments: call.function.arguments,
+              result: 'Tool call was not executed because the max token budget was reached.',
+              status: 'error',
+              startedAt: new Date().toISOString(),
+              completedAt: new Date().toISOString(),
+            });
+          }
+          throw new Error('Max token budget reached before tool execution.');
+        }
+        if (toolRounds >= maxToolRounds) {
+          throw new Error(`The model requested another MCP tool call after the ${maxToolRounds}-round approval limit.`);
+      }
+        toolRounds += 1;
+        messages.push({ role: 'assistant', content: roundText || null, tool_calls: calls });
 
-    for (const call of calls) {
-      let output: string;
-      try {
-        const args = getToolArguments(call);
-        if (call.function.name === 'web_cmd') {
-          const webArgs = getWebCmdArguments(args);
-          const result = await executeWebCommand(webArgs.command, webArgs.arg, options.webCmdContext);
+        for (const call of calls) {
+          let output: string;
+          const startedAt = new Date().toISOString();
+          let traceStatus: ToolCallTraceEntry['status'] = 'complete';
+          try {
+            const args = getToolArguments(call);
+            if (call.function.name === 'web_cmd') {
+              const webArgs = getWebCmdArguments(args);
+              const result = await executeWebCommand(webArgs.command, webArgs.arg, options.webCmdContext);
+              output = JSON.stringify(result);
+              messages.push({
+                role: 'tool',
+                tool_call_id: call.id,
+                name: call.function.name,
+                content: output,
+              });
+              options.onToolTrace?.({
+                id: crypto.randomUUID(),
+                toolName: call.function.name,
+                arguments: call.function.arguments,
+                result: output,
+                status: traceStatus,
+                startedAt,
+                completedAt: new Date().toISOString(),
+              });
+              continue;
+            }
+            const approved = await requestApproval(call, args);
+            if (!approved) {
+              output = JSON.stringify({ error: 'The user denied this tool invocation.' });
+              traceStatus = 'denied';
+            } else {
+              const route = mcpClient.resolveFunctionTool(call.function.name);
+              if (!route) throw new Error(`The MCP tool "${call.function.name}" is no longer enabled.`);
+              const result = await mcpClient.executeApprovedTool({
+                ...route,
+                arguments: args,
+                approvedByUser: true,
+              });
+              output = JSON.stringify(result);
+            }
+          } catch (error) {
+            traceStatus = 'error';
+            output = JSON.stringify({
+              error: error instanceof Error ? error.message : 'MCP tool invocation failed.',
+            });
+          }
+          options.onToolTrace?.({
+            id: crypto.randomUUID(),
+            toolName: call.function.name,
+            arguments: call.function.arguments,
+            result: output,
+            status: traceStatus,
+            startedAt,
+            completedAt: new Date().toISOString(),
+          });
           messages.push({
             role: 'tool',
             tool_call_id: call.id,
             name: call.function.name,
-            content: JSON.stringify(result),
+            content: output,
           });
-          continue;
         }
-        const approved = await requestApproval(call, args);
-        if (!approved) {
-          output = JSON.stringify({ error: 'The user denied this tool invocation.' });
-        } else {
-          const route = mcpClient.resolveFunctionTool(call.function.name);
-          if (!route) throw new Error(`The MCP tool "${call.function.name}" is no longer enabled.`);
-          const result = await mcpClient.executeApprovedTool({
-            ...route,
-            arguments: args,
-            approvedByUser: true,
-          });
-          output = JSON.stringify(result);
-        }
-      } catch (error) {
-        output = JSON.stringify({
-          error: error instanceof Error ? error.message : 'MCP tool invocation failed.',
-        });
       }
-      messages.push({
-        role: 'tool',
-        tool_call_id: call.id,
-        name: call.function.name,
-        content: output,
-      });
-    }
+  } finally {
+    options.signal?.removeEventListener('abort', abortRequest);
   }
 }

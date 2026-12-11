@@ -15,6 +15,8 @@ export type {
   SwarmFileContext,
   SwarmStatus,
 } from './swarmOrchestrator';
+export { TEAM_TEMPLATES } from './teamTemplates';
+export type { PipelineStagePlan, TeamStageTemplate, TeamTemplate } from './teamTemplates';
 export {
   OpenCodeBridge,
   openCodeBridge,

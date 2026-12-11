@@ -99,6 +99,14 @@ history and imported file context are encrypted in the local vault. Selected
 endpoints receive the prompt and context, so review them before starting a
 multi-provider run.
 
+The pipeline includes local team templates for full-stack implementation,
+security and bug review, creative worldbuilding, and research fact-checking.
+Role-specific prompts and endpoint assignments are editable in the workspace.
+Task Queue tickets retain their parent goal, team, status, token budget, and
+tool-call arguments/results in the encrypted vault. Each run enforces its
+estimated prompt-and-output token cap and moves to **Needs Review** when it
+finishes or is stopped.
+
 For direct local OpenCode dispatch, enable **Connect Local OpenCode** in Dev
 Swarm and run the displayed `opencode serve --port 4096 --cors "*"` command.
 This sends requests to `127.0.0.1` from the browser and reads the CLI's

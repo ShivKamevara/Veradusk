@@ -13,4 +13,4 @@ export {
   type McpToolResult,
 } from './mcpClient';
 export { McpManagerModal } from './McpManagerModal';
-export { streamChatWithMcpTools, type McpChatOptions } from './toolRouter';
+export { streamChatWithMcpTools, type McpChatOptions, type ToolCallTraceEntry } from './toolRouter';

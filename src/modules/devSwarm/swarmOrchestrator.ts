@@ -1,7 +1,8 @@
 import { apiPool, type ApiChatMessage } from '../../core/apiPool';
 import type { WebCmdContext } from '../../core/webCmd';
 import type { ApiEndpoint, ApiRole } from '../../types';
-import { streamChatWithMcpTools } from '../mcp';
+import { streamChatWithMcpTools, type ToolCallTraceEntry } from '../mcp';
+import type { PipelineStagePlan } from './teamTemplates';
 
 export type SwarmStatus = 'idle' | 'streaming' | 'complete' | 'error' | 'aborted';
 
@@ -27,7 +28,7 @@ export interface FanoutResult {
 }
 
 export interface PipelineStage {
-  name: 'Architect' | 'Coder' | 'Reviewer / Critic';
+  name: string;
   role: ApiRole;
   status: Exclude<SwarmStatus, 'idle'>;
   content: string;
@@ -49,8 +50,12 @@ export interface PipelineResult {
 export interface OrchestrationOptions {
   endpointIds?: string[];
   maxTokens?: number;
+  tokenBudget?: number;
+  stageSpecs?: PipelineStagePlan[];
   signal?: AbortSignal;
   webCmdContext?: WebCmdContext;
+  onTokenUsage?: (tokens: number) => void;
+  onToolTrace?: (entry: ToolCallTraceEntry) => void;
 }
 
 function buildContextPrompt(prompt: string, files: SwarmFileContext[]): string {
@@ -64,6 +69,19 @@ function estimateTokens(text: string): number {
   return text ? Math.max(1, Math.ceil(text.length / 4)) : 0;
 }
 
+function estimateMessageTokens(messages: ApiChatMessage[]): number {
+  const characters = messages.reduce((total, message) => {
+    const body = typeof message.content === 'string'
+      ? message.content
+      : Array.isArray(message.content)
+        ? message.content.map((part) => part.type === 'text' ? part.text : part.image_url.url).join('')
+        : '';
+    const tools = message.tool_calls?.map((call) => `${call.function.name}${call.function.arguments}`).join('') ?? '';
+    return total + body.length + tools.length + 12;
+  }, 0);
+  return Math.max(1, Math.ceil(characters / 4)) + 64;
+}
+
 export async function streamOne(
   role: ApiRole,
   _prompt: string,
@@ -73,6 +91,8 @@ export async function streamOne(
   maxTokens: number | undefined,
   onChunk: (chunk: string, content: string) => void,
   webCmdContext?: WebCmdContext,
+  onToolTrace?: (entry: ToolCallTraceEntry) => void,
+  onTokenUsage?: (tokens: number) => void,
 ): Promise<FanoutResult> {
   if (!endpoint.enabled) {
     throw new Error(`Endpoint "${endpoint.name}" is disabled.`);
@@ -89,7 +109,11 @@ export async function streamOne(
       endpointId: endpoint.id,
       signal,
       maxTokens,
+      tokenBudget: maxTokens,
+      initialInputTokensAlreadyCounted: true,
       webCmdContext,
+      onToolTrace,
+      onTokenUsage,
       onText: (nextContent) => {
         if (firstChunkAt === undefined && nextContent) firstChunkAt = performance.now();
         content = nextContent;
@@ -163,6 +187,17 @@ export async function fanOut(
     { role: 'user', content: contextPrompt },
   ];
 
+  const inputTokenCount = estimateMessageTokens(messages) * selected.length;
+  const remainingBudget = options.tokenBudget === undefined ? undefined : options.tokenBudget - inputTokenCount;
+  if (remainingBudget !== undefined && remainingBudget < selected.length) {
+    throw new Error('The task token budget is too small for the selected endpoints and prompt context.');
+  }
+  const perEndpointBudget = remainingBudget === undefined
+    ? options.maxTokens
+    : Math.max(1, Math.floor(remainingBudget / selected.length));
+  const outputsByEndpoint = new Map<string, number>();
+  options.onTokenUsage?.(inputTokenCount);
+
   return Promise.all(selected.map(async (endpoint) => {
     const initial: FanoutResult = {
       endpointId: endpoint.id,
@@ -183,9 +218,18 @@ export async function fanOut(
       messages,
       endpoint,
       options.signal,
-      options.maxTokens,
-      (_chunk, content) => onUpdate?.({ ...initial, status: 'streaming', content, latencyMs: 0, tokenCount: estimateTokens(content) }),
+      perEndpointBudget === undefined
+        ? options.maxTokens
+        : Math.min(perEndpointBudget, endpoint.maxTokens ?? perEndpointBudget),
+      (_chunk, content) => {
+        onUpdate?.({ ...initial, status: 'streaming', content, latencyMs: 0, tokenCount: estimateTokens(content) });
+      },
       { ...options.webCmdContext, files },
+      options.onToolTrace,
+      (tokens) => {
+        outputsByEndpoint.set(endpoint.id, tokens);
+        options.onTokenUsage?.(inputTokenCount + [...outputsByEndpoint.values()].reduce((sum, count) => sum + count, 0));
+      },
     );
     onUpdate?.(result);
     return result;
@@ -202,16 +246,39 @@ export async function runPipeline(
   if (!prompt.trim()) throw new Error('Enter a task before running the pipeline.');
   const endpoints = apiPool.getEndpoints();
   const contextPrompt = buildContextPrompt(prompt, files);
-  const stageSpecs: Array<{ name: PipelineStage['name']; role: ApiRole }> = [
-    { name: 'Architect', role: 'architect' },
-    { name: 'Coder', role: 'worker' },
-    { name: 'Reviewer / Critic', role: 'fast_utility' },
-  ];
+  const stageSpecs: PipelineStagePlan[] = options.stageSpecs?.length
+    ? options.stageSpecs
+    : [
+        {
+          id: 'architect',
+          name: 'Architect',
+          role: 'architect',
+          systemPrompt: 'You are a software architect. Be specific and explicit about uncertainty.',
+          instruction: 'Design a clear implementation plan with assumptions, interfaces, edge cases, and validation steps.',
+        },
+        {
+          id: 'coder',
+          name: 'Coder',
+          role: 'worker',
+          systemPrompt: 'You are a software development specialist. Be precise and do not claim to execute tools.',
+          instruction: 'Implement the architected solution in precise code-oriented guidance.',
+        },
+        {
+          id: 'reviewer',
+          name: 'Reviewer / Critic',
+          role: 'fast_utility',
+          systemPrompt: 'You are a senior reviewer. Give advisory findings only and do not imply that code changes have been applied.',
+          instruction: 'Review the implementation guidance critically for bugs, security risks, missing edge cases, and maintainability.',
+        },
+      ];
   const stages: PipelineStage[] = [];
   let accumulated = '';
+  let consumedTokens = 0;
 
   for (const spec of stageSpecs) {
     const endpoint = endpoints.find((item) =>
+      item.id === spec.endpointId && item.enabled && item.roles.includes(spec.role),
+    ) ?? endpoints.find((item) =>
       endpointIds.includes(item.id) && item.enabled && item.roles.includes(spec.role),
     );
     if (!endpoint) {
@@ -231,17 +298,41 @@ export async function runPipeline(
       continue;
     }
 
-    const stagePrompt = spec.name === 'Architect'
-      ? `Design a clear implementation plan. Include assumptions, architecture, interfaces, edge cases, and validation steps.\n\n${contextPrompt}`
-      : spec.name === 'Coder'
-        ? `Implement the following architected solution in precise code-oriented guidance. Do not claim to execute tools.\n\nArchitecture/plan:\n${accumulated}\n\nOriginal task:\n${contextPrompt}`
-        : `Review the implementation guidance critically for bugs, security risks, missing edge cases, and maintainability. Present findings as advisory analysis, not as autonomous actions.\n\nImplementation guidance:\n${accumulated}\n\nOriginal task:\n${contextPrompt}`;
+    const stagePrompt = [
+      spec.instruction,
+      accumulated ? `Previous stage outputs:\n${accumulated}` : '',
+      `Original task:\n${contextPrompt}`,
+    ].filter(Boolean).join('\n\n');
     const messages: ApiChatMessage[] = [
-      { role: 'system', content: spec.name === 'Reviewer / Critic'
-        ? 'You are a senior reviewer. Give advisory findings only. Do not execute tools or imply that code changes have been applied.'
-        : 'You are a software development specialist. Be specific, correct, and explicit about uncertainty.' },
+      { role: 'system', content: spec.systemPrompt },
       { role: 'user', content: stagePrompt },
     ];
+    const inputTokens = estimateMessageTokens(messages);
+    const remaining = options.tokenBudget === undefined ? undefined : options.tokenBudget - consumedTokens - inputTokens;
+    if (remaining !== undefined && remaining < 1) {
+      const exhausted: PipelineStage = {
+        name: spec.name,
+        role: spec.role,
+        status: 'error',
+        content: '',
+        error: 'Max token budget reached before this stage could start.',
+        endpointId: endpoint.id,
+        endpointName: endpoint.name,
+        model: endpoint.model,
+        latencyMs: 0,
+        tokenCount: 0,
+        startedAt: Date.now(),
+        completedAt: Date.now(),
+      };
+      stages.push(exhausted);
+      onUpdate?.(exhausted);
+      break;
+    }
+    const configuredMaxTokens = options.maxTokens ?? endpoint.maxTokens;
+    const maxTokens = remaining === undefined
+      ? configuredMaxTokens
+      : Math.max(1, Math.min(remaining, configuredMaxTokens ?? remaining));
+    options.onTokenUsage?.(consumedTokens + inputTokens);
     const stage: PipelineStage = {
       name: spec.name,
       role: spec.role,
@@ -256,11 +347,16 @@ export async function runPipeline(
     };
     onUpdate?.(stage);
 
-    const result = await streamOne(spec.role, prompt, messages, endpoint, options.signal, options.maxTokens,
+    let stageTokenUsage = 0;
+    const result = await streamOne(spec.role, prompt, messages, endpoint, options.signal, maxTokens,
       (_chunk, nextContent) => {
         const streamed: PipelineStage = { ...stage, content: nextContent, tokenCount: estimateTokens(nextContent) };
         onUpdate?.(streamed);
-      }, { ...options.webCmdContext, files });
+      }, { ...options.webCmdContext, files }, options.onToolTrace,
+      (tokens) => {
+        stageTokenUsage = tokens;
+        options.onTokenUsage?.(consumedTokens + inputTokens + tokens);
+      });
     const finished: PipelineStage = {
       ...stage,
       status: result.status === 'complete' ? 'complete' : result.status,
@@ -272,6 +368,8 @@ export async function runPipeline(
     };
     stages.push(finished);
     onUpdate?.(finished);
+    consumedTokens += inputTokens + Math.max(stageTokenUsage, result.tokenCount);
+    options.onTokenUsage?.(consumedTokens);
     accumulated = result.content;
     if (options.signal?.aborted || result.status === 'aborted') break;
     if (result.status === 'error') break;
@@ -296,11 +394,26 @@ export async function synthesizePipeline(
     { role: 'system', content: 'Synthesize the swarm outputs into one concise, implementation-ready answer. Preserve uncertainties and unresolved review findings. Do not execute tools.' },
     { role: 'user', content: `Original task:\n${prompt}\n\nStage outputs:\n${stageSummary}` },
   ];
+  const inputTokens = estimateMessageTokens(messages);
+  const remaining = options.tokenBudget === undefined ? undefined : options.tokenBudget - inputTokens;
+  if (remaining !== undefined && remaining < 1) {
+    throw new Error('The remaining task token budget is too small for synthesis context.');
+  }
+  let output = '';
   return streamChatWithMcpTools('architect', messages, {
     endpointId: endpoint.id,
     signal: options.signal,
-    maxTokens: options.maxTokens,
+    maxTokens: remaining === undefined
+      ? options.maxTokens ?? endpoint.maxTokens
+      : Math.max(1, Math.min(remaining, options.maxTokens ?? endpoint.maxTokens ?? remaining)),
+    tokenBudget: remaining,
+    initialInputTokensAlreadyCounted: true,
     webCmdContext: options.webCmdContext,
+    onToolTrace: options.onToolTrace,
+    onText: (content) => {
+      output = content;
+      options.onTokenUsage?.(inputTokens + estimateTokens(output));
+    },
   });
 }
 
