@@ -152,6 +152,19 @@ accepts public HTTP(S) hosts and uses direct browser requests with public
 read-only fallbacks. Dev Swarm's **Token Saver: Outline Only** sends file
 signatures instead of full attached source.
 
+## Sculpta Studio
+
+**3D Sculpta Studio** is a browser-native Three.js workspace for shaping
+spheres, cubes, cylinders, toruses, and cones. Orbit, zoom, and pan the
+viewport; choose a camera preset, sculpt with push/pull, smooth, inflate,
+pinch, or flatten brushes, and optionally mirror strokes across X. Undo, redo,
+or reset the mesh at any time. Clay, ceramic, metallic, and wireframe looks
+are available with a color picker.
+
+Export a finished mesh as a local `.obj` file, or save named drafts in the
+encrypted IndexedDB vault to reopen them later. The viewport and touch-friendly
+controls run entirely in the browser; no model or sculpt data is uploaded.
+
 ## Vault unlock behavior
 
 The default auto-lock interval is **Until Tab Closed**. Optional idle intervals

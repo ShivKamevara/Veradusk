@@ -1,18 +1,14 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import {
-  Bot,
   Boxes,
   Brain,
-  ChevronLeft,
   ChevronRight,
   Code2,
   Coffee,
   KeyRound,
   LockKeyhole,
-  MessageSquareText,
   PanelLeftClose,
   PanelLeftOpen,
-  Send,
   Server,
   Settings2,
   ShieldCheck,
@@ -25,14 +21,18 @@ import { ProfileModal } from './components/ProfileModal';
 import { VaultSettingsModal } from './components/VaultSettingsModal';
 import { apiPool } from './core/apiPool';
 import { cryptoVault, type VaultSettings } from './core/cryptoVault';
-import { getWebLlmStatus, subscribeWebLlmStatus, webLlmProvider, type WebLlmStatus } from './core/webLlmProvider';
+import { webLlmProvider } from './core/webLlmProvider';
 import { CharacterStudioModal } from './modules/characterStudio/CharacterStudioModal';
 import { createCharacterCard } from './modules/characterStudio/cardCodec';
 import { DevSwarmWorkspace } from './modules/devSwarm';
 import { MemoryGraphModal } from './modules/memory';
 import { McpManagerModal, mcpClient } from './modules/mcp';
 import { RoleplayWorkspace } from './modules/roleplay/RoleplayWorkspace';
-import type { ApiEndpoint, ApiRole, CharacterCardV2, ChatMessage, LocalUserProfile } from './types';
+import type { ApiEndpoint, CharacterCardV2, LocalUserProfile } from './types';
+
+const SculptaStudio = lazy(() =>
+  import('./modules/sculpta/SculptaStudio').then((module) => ({ default: module.SculptaStudio })),
+);
 
 type WorkspaceMode = 'roleplay' | 'dev' | 'sculpta';
 type VaultState = 'checking' | 'new' | 'locked' | 'unlocked' | 'error';
@@ -43,24 +43,18 @@ const modes: Array<{ id: WorkspaceMode; label: string; icon: typeof Sparkles }> 
   { id: 'sculpta', label: '3D Sculpta Studio', icon: Boxes },
 ];
 
-const modeCopy: Record<WorkspaceMode, { title: string; description: string; placeholder: string; role: ApiRole }> = {
+const modeCopy: Record<WorkspaceMode, { title: string; description: string }> = {
   roleplay: {
     title: 'Roleplay & Novel Studio',
     description: 'Build a scene, continue a story, or explore a character together.',
-    placeholder: 'Write a scene, describe what happens next…',
-    role: 'creative',
   },
   dev: {
     title: 'Developer Swarm',
     description: 'Reason through an implementation, architecture, or code task.',
-    placeholder: 'Describe a coding task or technical question…',
-    role: 'architect',
   },
   sculpta: {
     title: '3D Sculpta Studio',
-    description: 'Explore a concept for a browser-native 3D scene or asset.',
-    placeholder: 'Describe a 3D asset or scene concept…',
-    role: 'creative',
+    description: 'Sculpt, inspect, and save browser-native 3D models.',
   },
 };
 
@@ -99,21 +93,13 @@ export default function App() {
   const [memoryTarget, setMemoryTarget] = useState<{ characterId: string; characterName: string } | null>(null);
   const [studioCharacter, setStudioCharacter] = useState<CharacterCardV2>(createCharacterCard());
   const [endpoints, setEndpoints] = useState<ApiEndpoint[]>([]);
-  const [webLlmStatus, setWebLlmStatus] = useState<WebLlmStatus>(getWebLlmStatus);
   const [profile, setProfile] = useState<LocalUserProfile>(createDefaultProfile);
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [characters, setCharacters] = useState<CharacterCardV2[]>([]);
-  const [draft, setDraft] = useState('');
-  const [streaming, setStreaming] = useState(false);
-  const [chatError, setChatError] = useState('');
   const [, setStatusVersion] = useState(0);
-  const messagesEndRef = useRef<HTMLDivElement>(null);
-  const sendLockRef = useRef(false);
 
   useEffect(() => {
     let active = true;
     apiPool.setOfflineFallback(webLlmProvider);
-    const unsubscribeWebLlm = subscribeWebLlmStatus(setWebLlmStatus);
     void (async () => {
       try {
         const [initialized, settings] = await Promise.all([
@@ -141,13 +127,11 @@ export default function App() {
     })();
     return () => {
       active = false;
-      unsubscribeWebLlm();
     };
   }, []);
 
   const clearVaultSession = useCallback(() => {
     setVaultState('locked');
-    setMessages([]);
     setEndpoints([]);
     setCharacters([]);
     setProfile(createDefaultProfile());
@@ -167,18 +151,12 @@ export default function App() {
     );
   }, [vaultSettings.idleTimeoutMs, vaultState, clearVaultSession]);
 
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
-  }, [messages]);
-
   async function loadVaultData() {
     const storedEndpoints = await cryptoVault.get<ApiEndpoint[]>('api-endpoints') ?? [];
     const storedProfile = await cryptoVault.get<LocalUserProfile>('local-profile') ?? createDefaultProfile();
-    const storedMessages = await cryptoVault.get<ChatMessage[]>('chat:main') ?? [];
     const storedCharacters = await cryptoVault.get<CharacterCardV2[]>('characters') ?? [];
     setEndpoints(storedEndpoints);
     setProfile(storedProfile);
-    setMessages(storedMessages);
     setCharacters(storedCharacters);
     apiPool.configure(storedEndpoints);
     try {
@@ -270,67 +248,6 @@ export default function App() {
     await loadVaultData();
   }
 
-  async function sendMessage(event: React.FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const prompt = draft.trim();
-    if (!prompt || streaming || sendLockRef.current) return;
-    sendLockRef.current = true;
-    setStreaming(true);
-    setChatError('');
-    setDraft('');
-    const createdAt = new Date().toISOString();
-    const userMessage: ChatMessage = { id: crypto.randomUUID(), role: 'user', content: prompt, createdAt };
-    const assistantMessage: ChatMessage = { id: crypto.randomUUID(), role: 'assistant', content: '', createdAt: new Date().toISOString() };
-    const conversation = [...messages, userMessage, assistantMessage];
-    setMessages(conversation);
-    const role = modeCopy[mode].role;
-    const systemContent = [
-      profile.persona ? `The user's persona ({{user}}): ${profile.persona}` : '',
-      mode === 'dev' && profile.developerPreferences ? `Developer preferences: ${profile.developerPreferences}` : '',
-      mode === 'dev' ? 'Help with the requested development task. Be clear about assumptions and uncertainty.' : '',
-    ].filter(Boolean).join('\n');
-    const apiMessages = [
-      ...(systemContent ? [{ role: 'system' as const, content: systemContent }] : []),
-      ...conversation.slice(0, -1).map(({ role: messageRole, content }) => ({
-        role: messageRole,
-        content,
-      })),
-    ];
-
-    try {
-      const reader = apiPool.streamChat(role, apiMessages).getReader();
-      let response = '';
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) break;
-        response += value;
-        const nextConversation = conversation.map((message) =>
-          message.id === assistantMessage.id ? { ...message, content: response } : message,
-        );
-        setMessages(nextConversation);
-      }
-      const finishedConversation = conversation.map((message) =>
-        message.id === assistantMessage.id
-          ? { ...message, content: response || '(The provider returned an empty response.)' }
-          : message,
-      );
-      setMessages(finishedConversation);
-      await cryptoVault.set('chat:main', finishedConversation);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'The model request failed.';
-      setChatError(message);
-      const failedConversation = conversation.map((item) =>
-        item.id === assistantMessage.id ? { ...item, content: `Request failed: ${message}` } : item,
-      );
-      setMessages(failedConversation);
-      await cryptoVault.set('chat:main', failedConversation);
-    } finally {
-      sendLockRef.current = false;
-      setStreaming(false);
-      setStatusVersion((version) => version + 1);
-    }
-  }
-
   async function lockVault() {
     try {
       await cryptoVault.lockAndForgetDevice();
@@ -343,7 +260,6 @@ export default function App() {
   }
 
   const currentMode = modeCopy[mode];
-  const enabledCount = endpoints.filter((endpoint) => endpoint.enabled).length;
   const latestHealth = endpoints
     .map((endpoint) => ({ endpoint, metrics: apiPool.getMetrics(endpoint.id) }))
     .filter(({ metrics }) => metrics.lastCheckedAt)
@@ -476,65 +392,9 @@ export default function App() {
         ) : mode === 'dev' ? (
           <DevSwarmWorkspace developerPreferences={profile.developerPreferences} characters={characters} />
         ) : (
-        <section className="flex min-h-0 flex-1 flex-col">
-          <div className="mx-auto w-full max-w-4xl px-5 pb-2 pt-8 sm:px-8">
-            <div className="flex items-start gap-3">
-              <div className="mt-1 grid h-10 w-10 shrink-0 place-items-center rounded-xl border border-accent/20 bg-accent/10 text-accent">
-                <Boxes size={19} />
-              </div>
-              <div>
-                <p className="text-xs font-semibold uppercase tracking-[0.18em] text-accent">Browser-native 3D workspace</p>
-                <h1 className="mt-1 text-xl font-semibold text-white">{currentMode.title}</h1>
-                <p className="mt-1 text-sm text-slate-500">{currentMode.description}</p>
-              </div>
-            </div>
-          </div>
-
-          <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto px-5 py-5 sm:px-8">
-            <div className="mx-auto flex max-w-4xl flex-col gap-5">
-              {messages.length === 0 && (
-                <div className="mt-8 rounded-2xl border border-dashed border-line bg-panel/40 p-6 sm:p-8">
-                  <div className="flex items-center gap-2 text-sm font-medium text-slate-200"><MessageSquareText size={17} className="text-accent" />Start a new conversation</div>
-                  <p className="mt-2 max-w-xl text-sm leading-6 text-slate-500">Prompts and replies are encrypted in your local vault. Configure an API endpoint for the <span className="text-slate-300">{currentMode.role.replace('_', ' ')}</span> role or enable the no-key Browser AI in your API Vault.</p>
-                  <button type="button" onClick={() => setApiModalOpen(true)} className="mt-4 inline-flex items-center gap-2 rounded-lg border border-line px-3 py-2 text-xs text-slate-300 hover:border-accent/40 hover:text-white"><KeyRound size={14} />Configure your API pool</button>
-                </div>
-              )}
-              {messages.map((message) => (
-                <article key={message.id} className={`flex gap-3 ${message.role === 'user' ? 'flex-row-reverse' : ''}`}>
-                  <div className={`mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg ${message.role === 'user' ? 'bg-slate-700/70 text-slate-200' : 'bg-accent/15 text-accent'}`}>
-                    {message.role === 'user' ? <UserRound size={15} /> : <Bot size={16} />}
-                  </div>
-                  <div className={`max-w-[85%] rounded-2xl px-4 py-3 ${message.role === 'user' ? 'bg-[#1c2432] text-slate-100' : 'border border-line bg-panel/80 text-slate-200'}`}>
-                    <p className="whitespace-pre-wrap text-sm leading-6">{message.content || (streaming && message === messages[messages.length - 1] ? <span className="animate-pulse text-slate-500">Thinking…</span> : '')}</p>
-                    <time className="mt-2 block text-[10px] text-slate-600">{formatTime(message.createdAt)}</time>
-                  </div>
-                </article>
-              ))}
-              <div ref={messagesEndRef} />
-            </div>
-          </div>
-
-          <div className="border-t border-line bg-[#0d1018]/80 px-4 pb-3 pt-4 sm:px-8">
-            <div className="mx-auto max-w-4xl">
-              <form onSubmit={(event) => void sendMessage(event)} className="flex items-end gap-2 rounded-2xl border border-line bg-panel p-2 shadow-lg shadow-black/20 focus-within:border-accent/40">
-                <textarea value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => {
-                  if (event.key === 'Enter' && !event.shiftKey) {
-                    event.preventDefault();
-                    event.currentTarget.form?.requestSubmit();
-                  }
-                }} rows={1} placeholder={currentMode.placeholder} className="max-h-40 min-h-10 flex-1 resize-y bg-transparent px-3 py-2 text-sm text-white placeholder:text-slate-600 focus:outline-none" />
-                <button type="submit" disabled={!draft.trim() || streaming} className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-accent text-ink transition hover:bg-violet-300 disabled:cursor-not-allowed disabled:opacity-40" aria-label="Send message"><Send size={17} /></button>
-              </form>
-              <div className="mt-2 flex flex-wrap items-center justify-between gap-2 px-1 text-[10px] text-slate-600">
-                <span>Enter to send · Shift + Enter for a new line · Provider requests leave your browser</span>
-                <span>{endpoints.length === 0
-                  ? webLlmStatus.state === 'ready' ? 'Browser AI ready · no API key' : webLlmStatus.state === 'loading' ? `Browser AI loading · ${webLlmStatus.progress}%` : webLlmStatus.enabled ? 'Browser AI enabled' : 'No API configured'
-                  : `${enabledCount} endpoint${enabledCount === 1 ? '' : 's'} enabled${latestHealth ? ` · ${latestHealth.endpoint.name}: ${latestHealth.metrics.latencyMs} ms` : ''}`}</span>
-              </div>
-              {chatError && <p aria-live="polite" className="mt-2 flex items-center gap-1.5 text-xs text-rose-300"><ChevronLeft size={13} />{chatError}</p>}
-            </div>
-          </div>
-        </section>
+          <Suspense fallback={<div className="grid min-h-0 flex-1 place-items-center text-sm text-slate-500">Loading 3D sculpting tools…</div>}>
+            <SculptaStudio />
+          </Suspense>
         )}
 
         <footer className="flex h-8 items-center justify-between border-t border-line bg-[#0a0c12] px-4 text-[10px] text-slate-500 sm:px-6">
