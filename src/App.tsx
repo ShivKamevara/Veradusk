@@ -85,6 +85,7 @@ export default function App() {
   const [vaultSettings, setVaultSettings] = useState<VaultSettings>({ idleTimeoutMs: 0, rememberOnDevice: false });
   const [mode, setMode] = useState<WorkspaceMode>('roleplay');
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [immersiveRoleplay, setImmersiveRoleplay] = useState(false);
   const [apiModalOpen, setApiModalOpen] = useState(false);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [vaultSettingsOpen, setVaultSettingsOpen] = useState(false);
@@ -139,6 +140,7 @@ export default function App() {
 
   const clearVaultSession = useCallback(() => {
     setVaultState('locked');
+    setImmersiveRoleplay(false);
     setEndpoints([]);
     setCharacters([]);
     setProfile(createDefaultProfile());
@@ -332,8 +334,8 @@ export default function App() {
   }
 
   return (
-    <div className="flex h-screen min-h-[540px] overflow-hidden">
-      {sidebarOpen && (
+    <div className={`flex h-screen min-h-[540px] overflow-hidden ${immersiveRoleplay ? 'bg-[#0a0c12]' : ''}`}>
+      {sidebarOpen && !immersiveRoleplay && (
         <aside className="flex w-64 shrink-0 flex-col border-r border-line bg-[#0d1018] max-md:absolute max-md:inset-y-0 max-md:left-0 max-md:z-20">
           <div className="flex h-16 items-center gap-3 border-b border-line px-5">
             <span className="grid h-9 w-9 place-items-center rounded-xl bg-gradient-to-br from-violet-400 to-indigo-500 text-ink"><Sparkles size={19} /></span>
@@ -379,8 +381,8 @@ export default function App() {
         </aside>
       )}
 
-      <main className="flex min-w-0 flex-1 flex-col">
-        <header className="flex min-h-16 items-center justify-between gap-3 border-b border-line bg-[#0d1018]/80 px-4 sm:px-6">
+      <main className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {!immersiveRoleplay && <header className="flex min-h-16 items-center justify-between gap-3 border-b border-line bg-[#0d1018]/80 px-4 sm:px-6">
           <div className="flex min-w-0 items-center gap-3">
             {!sidebarOpen && <button type="button" onClick={() => setSidebarOpen(true)} className="rounded-lg p-2 text-slate-400 hover:bg-white/5 hover:text-white" aria-label="Open sidebar"><PanelLeftOpen size={18} /></button>}
             <div className="hidden items-center rounded-lg border border-line bg-ink/70 p-1 sm:flex">
@@ -396,7 +398,7 @@ export default function App() {
             <button type="button" onClick={() => setProfileModalOpen(true)} title="Edit local profile" className="rounded-lg border border-line p-2 text-slate-400 hover:border-accent/50 hover:text-white"><UserRound size={17} /></button>
             <button type="button" onClick={() => void lockVault()} title="Lock vault now" className="rounded-lg border border-line p-2 text-slate-400 hover:border-rose-400/50 hover:text-rose-200"><LockKeyhole size={17} /></button>
           </div>
-        </header>
+        </header>}
 
         {mode === 'roleplay' ? (
           <RoleplayWorkspace
@@ -407,6 +409,8 @@ export default function App() {
             onOpenMemory={(characterId, characterName) => setMemoryTarget({ characterId, characterName })}
             onSaveCharacter={(character) => saveCharacters(character)}
             onDeleteCharacter={deleteCharacter}
+            immersive={immersiveRoleplay}
+            onImmersiveChange={setImmersiveRoleplay}
           />
         ) : null}
         <div className={mode === 'dev' ? 'min-h-0 flex-1' : 'hidden'}>
@@ -418,11 +422,11 @@ export default function App() {
           </Suspense>
         )}
 
-        <footer className="flex h-8 items-center justify-between border-t border-line bg-[#0a0c12] px-4 text-[10px] text-slate-500 sm:px-6">
+        {!immersiveRoleplay && <footer className="flex h-8 items-center justify-between border-t border-line bg-[#0a0c12] px-4 text-[10px] text-slate-500 sm:px-6">
           <span className="flex items-center gap-1.5"><span className="h-1.5 w-1.5 rounded-full bg-mint" />Vault unlocked · AES-GCM encrypted</span>
           <span className="hidden sm:inline">{latestHealth ? `Last endpoint check ${formatTime(latestHealth.metrics.lastCheckedAt ?? '')}` : 'Endpoint health: not checked'}</span>
           <span className="flex items-center gap-1"><ShieldCheck size={12} />Local-first · no telemetry</span>
-        </footer>
+        </footer>}
       </main>
 
       <ApiVaultModal

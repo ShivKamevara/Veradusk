@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { AudioLines, Brain, Check, Copy, LayoutGrid, List, MessageSquare, Mic, MicOff, Pencil, Plus, Radio, RotateCcw, Send, Sparkles, Trash2, Volume2, VolumeX, WandSparkles, X } from 'lucide-react';
-import { apiPool } from '../../core/apiPool';
+import { AudioLines, Brain, Check, Copy, LayoutGrid, List, Maximize2, MessageSquare, Mic, MicOff, Minimize2, Pencil, Plus, Radio, RotateCcw, Send, Sparkles, Trash2, Volume2, VolumeX, WandSparkles, X } from 'lucide-react';
+import { apiPool, isLocalApiEndpoint } from '../../core/apiPool';
 import { cryptoVault } from '../../core/cryptoVault';
 import { runSlashCommand } from '../../core/webCmd';
 import type { ApiEndpoint, ChatMessage, CharacterCardV2, LocalUserProfile, VoiceProfile } from '../../types';
@@ -43,6 +43,8 @@ interface RoleplayWorkspaceProps {
   onOpenMemory: (characterId: string, characterName: string) => void;
   onSaveCharacter: (character: CharacterCardV2) => Promise<void>;
   onDeleteCharacter: (character: CharacterCardV2) => Promise<void>;
+  immersive: boolean;
+  onImmersiveChange: (immersive: boolean) => void;
 }
 
 function isChatMessage(value: unknown): value is ChatMessage {
@@ -130,7 +132,11 @@ function characterInstructions(
     `Personality: ${character.data.personality}`,
     `Backstory: ${character.data.backstory ?? ''}`,
     `Scenario: ${character.data.scenario}`,
-    `Character examples: ${character.data.mes_example}`,
+    character.data.mes_example.trim()
+      ? `<example_dialogue_style_only>\n${character.data.mes_example.trim()}\n</example_dialogue_style_only>`
+      : '',
+    'The example dialogue is for style reference only. Never copy or repeat lines from the example dialogue or earlier turns; always write a fresh response directly reacting to the user’s latest action.',
+    'Wrap physical actions, narration, and body language in *asterisks*. Wrap spoken words or inner thoughts in "quotes" (never inside asterisks).',
     'If this character is described as mute, unable to speak, feral, non-verbal, or unable to control themselves, never generate spoken dialogue or put words in quotes for them. Express everything through physical actions, body language, expressions, and non-verbal sounds only.',
     profile.persona ? `The user's persona ({{user}}): ${profile.persona}` : '',
     lore ? `Relevant keyword lore (use only when applicable):\n${lore}` : '',
@@ -219,7 +225,7 @@ function voiceForCharacter(
   };
 }
 
-export function RoleplayWorkspace({ endpoints, characters, profile, onOpenStudio, onOpenMemory, onSaveCharacter, onDeleteCharacter }: RoleplayWorkspaceProps) {
+export function RoleplayWorkspace({ endpoints, characters, profile, onOpenStudio, onOpenMemory, onSaveCharacter, onDeleteCharacter, immersive, onImmersiveChange }: RoleplayWorkspaceProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [sessions, setSessions] = useState<RoleplayChatSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState('');
@@ -245,6 +251,7 @@ export function RoleplayWorkspace({ endpoints, characters, profile, onOpenStudio
   const [listening, setListening] = useState(false);
   const endRef = useRef<HTMLDivElement>(null);
   const sendGuard = useRef(false);
+  const localEndpointUsedInTurn = useRef(false);
   const narratorVoiceManuallySelected = useRef(false);
   const director = useRef(new DirectorEngine());
   const messagesRef = useRef<ChatMessage[]>([]);
@@ -670,6 +677,7 @@ export function RoleplayWorkspace({ endpoints, characters, profile, onOpenStudio
     };
     let next = [...current, responseMessage];
     let answeredModel = '';
+    let responseUsedLocalEndpoint = false;
     updateMessages(next);
     const input = [
       { role: 'system' as const, content: characterInstructions(character, lore, memory.context, profile, songwritingRequested) },
@@ -691,8 +699,13 @@ export function RoleplayWorkspace({ endpoints, characters, profile, onOpenStudio
     try {
       response = await streamChatWithMcpTools('creative', input, {
         endpointId: pinnedEndpointId || undefined,
+        temperature: 0.85,
+        frequencyPenalty: 0.45,
+        repeatPenalty: 1.15,
         onEndpointSelected: (endpoint) => {
           answeredModel = `${endpoint.name} · ${endpoint.model}`;
+          responseUsedLocalEndpoint ||= isLocalApiEndpoint(endpoint);
+          localEndpointUsedInTurn.current ||= responseUsedLocalEndpoint;
           next = next.map((message) => message.id === responseMessage.id ? { ...message, model: answeredModel } : message);
           updateMessages(next);
         },
@@ -723,9 +736,11 @@ export function RoleplayWorkspace({ endpoints, characters, profile, onOpenStudio
       ? { ...message, content: response, ...(answeredModel ? { model: answeredModel } : {}) }
       : message);
     updateMessages(next);
-    const assessment = director.current.assess({ ...responseMessage, content: response }, next.slice(-8));
-    if (assessment.shouldNarrate) {
-      next = await appendNarratorBeat(next, assessment.reason);
+    if (!responseUsedLocalEndpoint) {
+      const assessment = director.current.assess({ ...responseMessage, content: response }, next.slice(-8));
+      if (assessment.shouldNarrate) {
+        next = await appendNarratorBeat(next, assessment.reason);
+      }
     }
     await persistSessionSnapshot(activeSessionId, next, selectedIds);
     return next;
@@ -837,6 +852,7 @@ export function RoleplayWorkspace({ endpoints, characters, profile, onOpenStudio
     }
     sendGuard.current = true;
     setStreaming(true);
+    localEndpointUsedInTurn.current = false;
     setError('');
     setNotice('');
     setDraft('');
@@ -868,21 +884,23 @@ export function RoleplayWorkspace({ endpoints, characters, profile, onOpenStudio
       }
       const turnStart = next.findIndex((message) => message.id === turnUserMessage.id);
       const turnMessages = turnStart >= 0 ? next.slice(turnStart) : next.slice(-selectedCharacters.length - 1);
-      for (const character of selectedCharacters) {
-        const characterMessages = turnMessages.filter((message) =>
-          message.role === 'user' || message.characterId === getCharacterId(character),
-        );
-        enqueueMemoryExtraction(characterMessages.map((message) => ({
-          role: message.role,
-          content: message.content,
-          messageId: message.id,
-          createdAt: message.createdAt,
-          kind: message.kind === 'narrator' ? 'narrator' : 'dialogue',
-        })), {
-          workspaceId: 'roleplay',
-          characterId: getCharacterId(character),
-          onError: (extractError) => setError(`Memory extraction failed: ${extractError.message}`),
-        });
+      if (!localEndpointUsedInTurn.current) {
+        for (const character of selectedCharacters) {
+          const characterMessages = turnMessages.filter((message) =>
+            message.role === 'user' || message.characterId === getCharacterId(character),
+          );
+          enqueueMemoryExtraction(characterMessages.map((message) => ({
+            role: message.role,
+            content: message.content,
+            messageId: message.id,
+            createdAt: message.createdAt,
+            kind: message.kind === 'narrator' ? 'narrator' : 'dialogue',
+          })), {
+            workspaceId: 'roleplay',
+            characterId: getCharacterId(character),
+            onError: (extractError) => setError(`Memory extraction failed: ${extractError.message}`),
+          });
+        }
       }
       if (voiceEnabled && turnMessages.length > 0) {
         for (const turnMessage of turnMessages) {
@@ -1070,7 +1088,7 @@ export function RoleplayWorkspace({ endpoints, characters, profile, onOpenStudio
 
   return (
     <div className="relative flex min-h-0 flex-1 flex-col">
-      <header className="border-b border-line px-5 py-3 sm:px-8">
+      {!immersive && <header className="border-b border-line px-5 py-3 sm:px-8">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2 text-sm font-medium text-slate-200"><Radio size={16} className="text-accent" />Roleplay room</div>
           <div className="flex flex-wrap items-center gap-2">
@@ -1086,6 +1104,9 @@ export function RoleplayWorkspace({ endpoints, characters, profile, onOpenStudio
             </button>
             <button type="button" onClick={() => setHistoryOpen(true)} className="inline-flex items-center gap-1.5 rounded-lg border border-line px-2.5 py-1.5 text-xs text-slate-300 hover:border-accent/40">
               <MessageSquare size={13} />Chats / History <span className="text-slate-500">{sessions.length}</span>
+            </button>
+            <button type="button" onClick={() => onImmersiveChange(true)} title="Immersive / Sea Soul Fullscreen" className="inline-flex items-center gap-1.5 rounded-lg border border-line px-2.5 py-1.5 text-xs text-slate-300 hover:border-accent/40">
+              <Maximize2 size={13} />Immersive
             </button>
             <button type="button" disabled={!selectedCharacters[0]} onClick={() => {
               const character = selectedCharacters[0];
@@ -1148,10 +1169,14 @@ export function RoleplayWorkspace({ endpoints, characters, profile, onOpenStudio
           </div>
           <p className="mt-2 text-[10px] leading-4 text-slate-600">Narrator voice and prosody settings are encrypted in the local vault. Characters use their saved card profile or contrasting group defaults.</p>
         </details>
-      </header>
+      </header>}
+
+      {immersive && <button type="button" onClick={() => onImmersiveChange(false)} title="Exit immersive fullscreen" aria-label="Exit immersive fullscreen" className="absolute right-4 top-4 z-20 inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-[#151925]/80 px-3 py-2 text-[11px] text-slate-400 shadow-lg backdrop-blur transition hover:border-white/20 hover:text-white">
+        <Minimize2 size={13} />Exit fullscreen
+      </button>}
 
       <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
-        <aside className="max-h-64 min-h-0 shrink-0 overflow-y-auto border-b border-line bg-ink/40 p-3 lg:max-h-none lg:w-72 lg:border-b-0 lg:border-r">
+        {!immersive && <aside className="max-h-64 min-h-0 shrink-0 overflow-y-auto border-b border-line bg-ink/40 p-3 lg:max-h-none lg:w-72 lg:border-b-0 lg:border-r">
           <div className="mb-3 flex items-center justify-between gap-2">
             <div>
               <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-300">Characters</h2>
@@ -1197,7 +1222,7 @@ export function RoleplayWorkspace({ endpoints, characters, profile, onOpenStudio
           </div>
           <button type="button" onClick={() => onOpenStudio()} className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-line px-3 py-2.5 text-xs text-slate-400 hover:border-accent/40 hover:text-white"><Plus size={14} />Add Character</button>
           {characters.length > 0 && <button type="button" onClick={() => void startScene()} className="mt-2 w-full rounded-lg border border-line px-3 py-2 text-xs text-slate-300 hover:bg-white/5">Start scene</button>}
-        </aside>
+        </aside>}
         <main className="flex min-h-0 min-w-0 flex-1 flex-col">
       {characters.length === 0 ? (
         <div className="m-auto max-w-xl px-6 text-center">
@@ -1212,7 +1237,7 @@ export function RoleplayWorkspace({ endpoints, characters, profile, onOpenStudio
         </div>
       ) : (
         <>
-          <div className="scrollbar-thin min-h-0 flex-1 overflow-y-auto px-5 py-5 sm:px-8">
+          <div className={`scrollbar-thin min-h-0 flex-1 overflow-y-auto px-5 py-5 sm:px-8 ${immersive ? 'pt-16' : ''}`}>
             <div className="mx-auto flex max-w-4xl flex-col gap-5">
               {!loadingHistory && messages.length === 0 && <p className="mt-6 rounded-xl border border-dashed border-line p-5 text-center text-sm text-slate-500">Select one or more characters and start a scene, or send a prompt below.</p>}
               {messages.map((message, messageIndex) => {
@@ -1239,7 +1264,6 @@ export function RoleplayWorkspace({ endpoints, characters, profile, onOpenStudio
                   <div className={`min-w-0 max-w-[88%] rounded-2xl px-4 py-3 ${message.role === 'user' ? 'bg-[#1c2432] text-slate-100' : message.kind === 'narrator' ? 'border border-mint/15 bg-mint/[0.04] text-slate-300' : 'border border-line bg-panel/80 text-slate-200'}`}>
                     <div className="mb-1 flex items-center gap-2">
                       <span className="text-xs font-medium text-slate-400">{message.role === 'user' ? profile.displayName || 'You' : message.characterName ?? 'Character'}</span>
-                      {message.model && <span className="max-w-48 truncate rounded-full border border-line px-1.5 py-0.5 text-[9px] text-slate-500" title={message.model}>{message.model}</span>}
                       <time className="text-[10px] text-slate-600">{new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(new Date(message.createdAt))}</time>
                       <button type="button" disabled={streaming} onClick={() => void rewindFromMessage(message.id)} title="Rewind chat from this message" aria-label="Rewind chat from this message" className="rounded p-1 text-slate-600 hover:text-rose-300 disabled:opacity-40"><Trash2 size={11} /></button>
                     </div>

@@ -61,6 +61,9 @@ export interface StreamOptions {
   endpointId?: string;
   requireVision?: boolean;
   maxTokens?: number;
+  temperature?: number;
+  frequencyPenalty?: number;
+  repeatPenalty?: number;
   tools?: ApiToolDefinition[];
   onToolCalls?: (calls: ApiToolCall[]) => void;
   onEndpointSelected?: (endpoint: ApiEndpoint) => void;
@@ -85,7 +88,7 @@ function endpointUrl(baseUrl: string, path: string): string {
   return `${baseUrl.trim().replace(/\/+$/, '')}/${path}`;
 }
 
-function endpointHostname(endpoint: ApiEndpoint): string {
+function endpointHostname(endpoint: Pick<ApiEndpoint, 'baseUrl'>): string {
   try {
     return new URL(endpoint.baseUrl).hostname.toLowerCase();
   } catch {
@@ -93,7 +96,7 @@ function endpointHostname(endpoint: ApiEndpoint): string {
   }
 }
 
-function isLoopbackEndpoint(endpoint: ApiEndpoint): boolean {
+export function isLocalApiEndpoint(endpoint: Pick<ApiEndpoint, 'baseUrl'>): boolean {
   const hostname = endpointHostname(endpoint);
   return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1' || hostname === '[::1]' || hostname.endsWith('.localhost');
 }
@@ -263,7 +266,7 @@ export class ApiPool {
                 1,
                 Math.min(128_000, Math.floor(options.maxTokens ?? endpoint.maxTokens ?? DEFAULT_MAX_TOKENS)),
               );
-              const maxTokens = isLoopbackEndpoint(endpoint) || isOllamaEndpoint(endpoint)
+              const maxTokens = isLocalApiEndpoint(endpoint) || isOllamaEndpoint(endpoint)
                 ? Math.min(2048, configuredMaxTokens)
                 : configuredMaxTokens;
               const response = await fetch(endpointUrl(endpoint.baseUrl, 'chat/completions'), {
@@ -277,8 +280,18 @@ export class ApiPool {
                   messages,
                   stream: true,
                   max_tokens: maxTokens,
+                  ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
+                  ...(options.frequencyPenalty !== undefined ? { frequency_penalty: options.frequencyPenalty } : {}),
                   ...(options.tools?.length ? { tools: options.tools, tool_choice: 'auto' } : {}),
-                  ...(isOllamaEndpoint(endpoint) ? { options: { num_ctx: 4096 } } : {}),
+                  ...(isOllamaEndpoint(endpoint)
+                    ? {
+                        options: {
+                          num_ctx: 4096,
+                          ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
+                          ...(options.repeatPenalty !== undefined ? { repeat_penalty: options.repeatPenalty } : {}),
+                        },
+                      }
+                    : {}),
                 }),
                 signal,
               });

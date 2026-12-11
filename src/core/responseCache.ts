@@ -8,6 +8,8 @@ const MAX_TTL_MS = 30 * 24 * 60 * 60 * 1_000;
 const MAX_ENTRIES = 100;
 const MAX_RESPONSE_CHARS = 100_000;
 
+export type UtilityCacheNamespace = 'fast-utility' | 'web-fetch';
+
 interface CachedResponse {
   value: string;
   expiresAt: number;
@@ -62,8 +64,38 @@ function normalizePrompt(prompt: string): string {
     .trim();
 }
 
-async function cacheKey(namespace: string, prompt: string, modelHash: string): Promise<string> {
-  const material = `${namespace}\u0000${modelHash}\u0000${normalizePrompt(prompt)}`;
+function recentUserMessages(prompt: string): string[] {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(prompt) as unknown;
+  } catch {
+    return [];
+  }
+  const messages = Array.isArray(parsed)
+    ? parsed
+    : isRecord(parsed) && Array.isArray(parsed.messages)
+      ? parsed.messages
+      : [];
+  return messages.flatMap((message) => {
+    if (!isRecord(message) || message.role !== 'user') return [];
+    if (typeof message.content === 'string') return [message.content];
+    if (!Array.isArray(message.content)) return [];
+    return [message.content.flatMap((part) =>
+      isRecord(part) && typeof part.text === 'string' ? [part.text] : [],
+    ).join('\n')];
+  }).slice(-3);
+}
+
+function assertUtilityNamespace(namespace: string): asserts namespace is UtilityCacheNamespace {
+  if (namespace !== 'fast-utility' && namespace !== 'web-fetch') {
+    throw new Error('Only deterministic utility responses can be stored in the local response cache.');
+  }
+}
+
+async function cacheKey(namespace: UtilityCacheNamespace, prompt: string, modelHash: string): Promise<string> {
+  const normalizedPrompt = normalizePrompt(prompt);
+  const recentMessages = recentUserMessages(prompt).map(normalizePrompt);
+  const material = `${namespace}\u0000${modelHash}\u0000${normalizedPrompt}\u0000${JSON.stringify(recentMessages)}`;
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(material));
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
@@ -87,10 +119,11 @@ export async function getFastUtilityModelHash(endpointId?: string): Promise<stri
 }
 
 export function getCachedResponse(
-  namespace: string,
+  namespace: UtilityCacheNamespace,
   prompt: string,
   modelHash: string,
 ): Promise<string | undefined> {
+  assertUtilityNamespace(namespace);
   return serialized(async () => {
     const key = await cacheKey(namespace, prompt, modelHash);
     const state = await loadState();
@@ -108,12 +141,13 @@ export function getCachedResponse(
 }
 
 export function setCachedResponse(
-  namespace: string,
+  namespace: UtilityCacheNamespace,
   prompt: string,
   modelHash: string,
   value: string,
   ttlMs = DEFAULT_TTL_MS,
 ): Promise<void> {
+  assertUtilityNamespace(namespace);
   return serialized(async () => {
     if (value.length > MAX_RESPONSE_CHARS) return;
     const key = await cacheKey(namespace, prompt, modelHash);

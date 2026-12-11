@@ -45,6 +45,31 @@ function cleanSpeakerPrefixes(text: string): { text: string; speaker?: string } 
   return { text: cleaned.trim(), ...(speaker ? { speaker } : {}) };
 }
 
+function splitNarrationQuotes(text: string): Array<{ text: string; role: SpeechRole }> {
+  const parts: Array<{ text: string; role: SpeechRole }> = [];
+  let start = 0;
+  let cursor = 0;
+  while (cursor < text.length) {
+    const opening = text[cursor];
+    if (opening !== '"' && opening !== '“') {
+      cursor += 1;
+      continue;
+    }
+    const closing = opening === '“' ? '”' : '"';
+    const closeIndex = matchingCloseIndex(text, cursor, opening, closing);
+    if (closeIndex < 0) {
+      cursor += 1;
+      continue;
+    }
+    if (cursor > start) parts.push({ text: text.slice(start, cursor), role: 'narrator' });
+    parts.push({ text: text.slice(cursor + 1, closeIndex), role: 'character' });
+    start = closeIndex + 1;
+    cursor = start;
+  }
+  if (start < text.length) parts.push({ text: text.slice(start), role: 'narrator' });
+  return parts;
+}
+
 export function parseSpeechSegments(text: string, defaultRole: SpeechRole = 'character'): SpeechSegment[] {
   const segments: SpeechSegment[] = [];
   let cursor = 0;
@@ -86,7 +111,12 @@ export function parseSpeechSegments(text: string, defaultRole: SpeechRole = 'cha
     }
 
     appendPlain(cursor);
-    append(text.slice(cursor + 1, closeIndex), isNarration ? 'narrator' : 'character');
+    const enclosed = text.slice(cursor + 1, closeIndex);
+    if (isNarration) {
+      for (const part of splitNarrationQuotes(enclosed)) append(part.text, part.role);
+    } else {
+      append(enclosed, 'character');
+    }
     cursor = closeIndex + 1;
     plainStart = cursor;
   }

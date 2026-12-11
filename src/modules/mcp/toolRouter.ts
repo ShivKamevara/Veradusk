@@ -15,6 +15,9 @@ import { mcpClient, type JsonObject } from './mcpClient';
 export interface McpChatOptions {
   endpointId?: string;
   maxTokens?: number;
+  temperature?: number;
+  frequencyPenalty?: number;
+  repeatPenalty?: number;
   tokenBudget?: number;
   initialInputTokensAlreadyCounted?: boolean;
   signal?: AbortSignal;
@@ -138,6 +141,9 @@ export async function streamChatWithMcpTools(
         const reader = apiPool.streamChat(role, messages, requestController.signal, {
           endpointId: options.endpointId,
           maxTokens: requestMaxTokens,
+          temperature: options.temperature,
+          frequencyPenalty: options.frequencyPenalty,
+          repeatPenalty: options.repeatPenalty,
           onEndpointSelected: options.onEndpointSelected,
           ...(tools.length
             ? {
