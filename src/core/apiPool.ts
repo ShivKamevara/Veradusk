@@ -63,6 +63,7 @@ export interface StreamOptions {
   maxTokens?: number;
   tools?: ApiToolDefinition[];
   onToolCalls?: (calls: ApiToolCall[]) => void;
+  onEndpointSelected?: (endpoint: ApiEndpoint) => void;
 }
 
 export interface OfflineChatFallback {
@@ -221,8 +222,7 @@ export class ApiPool {
     const candidates = this.endpoints.filter(
       (endpoint) =>
         endpoint.enabled &&
-        endpoint.roles.includes(role) &&
-        (!options.endpointId || endpoint.id === options.endpointId) &&
+        (options.endpointId ? endpoint.id === options.endpointId : endpoint.roles.includes(role)) &&
         (!options.requireVision || endpoint.supportsVision === true) &&
         (this.metrics.get(endpoint.id)?.cooldownUntil ?? 0) <= Date.now(),
     );
@@ -306,6 +306,7 @@ export class ApiPool {
                 continue;
               }
               responseStarted = true;
+              options.onEndpointSelected?.(endpoint);
               await this.readEventStream(response.body, controller, metrics, startedAt, signal, options);
               metrics.lastError = null;
               metrics.cooldownUntil = null;

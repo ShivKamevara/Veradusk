@@ -489,7 +489,7 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
               </fieldset>
               <button type="submit" disabled={isSaving || (!editingId && endpoints.length >= 20)} className="inline-flex items-center gap-2 rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-ink disabled:opacity-40">
                 {editingId ? <Save size={16} /> : <Plus size={16} />}
-                {editingId ? 'Save changes' : 'Add endpoint'}
+                {editingId ? 'Update Endpoint' : 'Add endpoint'}
               </button>
               {endpoints.length >= 20 && !editingId && <p className="text-xs text-amber-300">Pool limit reached (20 endpoints).</p>}
             </form>

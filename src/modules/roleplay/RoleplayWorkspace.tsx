@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import { AudioLines, Brain, Circle, Copy, LayoutGrid, Mic, MicOff, Pencil, Plus, Radio, Send, Sparkles, Trash2, Volume2, VolumeX, WandSparkles } from 'lucide-react';
+import { AudioLines, Brain, Check, Copy, LayoutGrid, List, MessageSquare, Mic, MicOff, Pencil, Plus, Radio, RotateCcw, Send, Sparkles, Trash2, Volume2, VolumeX, WandSparkles, X } from 'lucide-react';
 import { apiPool } from '../../core/apiPool';
 import { cryptoVault } from '../../core/cryptoVault';
 import { runSlashCommand } from '../../core/webCmd';
-import type { ChatMessage, CharacterCardV2, LocalUserProfile, VoiceProfile } from '../../types';
+import type { ApiEndpoint, ChatMessage, CharacterCardV2, LocalUserProfile, VoiceProfile } from '../../types';
 import { enqueueMemoryExtraction, getMemoryContext } from '../memory';
 import { streamChatWithMcpTools } from '../mcp';
 import { buildNarratorBeatPrompt, DirectorEngine } from './directorEngine';
@@ -15,8 +15,20 @@ interface VoiceSettings {
   narrator: VoiceProfile;
   humanizer: HumanizerExpressiveness;
 }
-type CharacterBarLayout = 'circles' | 'pills';
+type CharacterBarLayout = 'column' | 'row';
 type CastMode = 'solo' | 'multi';
+
+interface RoleplayChatSession {
+  id: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  castIds: string[];
+  messages: ChatMessage[];
+}
+
+const CHAT_SESSIONS_KEY = 'roleplay:sessions:v1';
+const ACTIVE_CHAT_SESSION_KEY = 'roleplay:active-session';
 
 const defaultVoiceSettings: VoiceSettings = {
   narrator: { voiceURI: '', voiceName: '', pitch: 0.84, rate: 0.95 },
@@ -24,12 +36,41 @@ const defaultVoiceSettings: VoiceSettings = {
 };
 
 interface RoleplayWorkspaceProps {
+  endpoints: ApiEndpoint[];
   characters: CharacterCardV2[];
   profile: LocalUserProfile;
   onOpenStudio: (character?: CharacterCardV2) => void;
   onOpenMemory: (characterId: string, characterName: string) => void;
   onSaveCharacter: (character: CharacterCardV2) => Promise<void>;
   onDeleteCharacter: (character: CharacterCardV2) => Promise<void>;
+}
+
+function isChatMessage(value: unknown): value is ChatMessage {
+  if (typeof value !== 'object' || value === null) return false;
+  const message = value as Partial<ChatMessage>;
+  return typeof message.id === 'string'
+    && (message.role === 'user' || message.role === 'assistant')
+    && typeof message.content === 'string'
+    && typeof message.createdAt === 'string';
+}
+
+function isRoleplayChatSession(value: unknown): value is RoleplayChatSession {
+  if (typeof value !== 'object' || value === null) return false;
+  const session = value as Partial<RoleplayChatSession>;
+  return typeof session.id === 'string'
+    && typeof session.title === 'string'
+    && typeof session.createdAt === 'string'
+    && typeof session.updatedAt === 'string'
+    && Array.isArray(session.castIds)
+    && session.castIds.every((id) => typeof id === 'string')
+    && Array.isArray(session.messages)
+    && session.messages.every(isChatMessage);
+}
+
+function titleFromMessages(messages: ChatMessage[]): string {
+  const firstUserMessage = messages.find((message) => message.role === 'user');
+  if (!firstUserMessage) return 'New Chat';
+  return firstUserMessage.content.replace(/\s+/g, ' ').trim().slice(0, 64) || 'New Chat';
 }
 
 function getCharacterId(character: CharacterCardV2): string {
@@ -178,8 +219,11 @@ function voiceForCharacter(
   };
 }
 
-export function RoleplayWorkspace({ characters, profile, onOpenStudio, onOpenMemory, onSaveCharacter, onDeleteCharacter }: RoleplayWorkspaceProps) {
+export function RoleplayWorkspace({ endpoints, characters, profile, onOpenStudio, onOpenMemory, onSaveCharacter, onDeleteCharacter }: RoleplayWorkspaceProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [sessions, setSessions] = useState<RoleplayChatSession[]>([]);
+  const [activeSessionId, setActiveSessionId] = useState('');
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [draft, setDraft] = useState('');
   const [loadingHistory, setLoadingHistory] = useState(true);
@@ -192,15 +236,23 @@ export function RoleplayWorkspace({ characters, profile, onOpenStudio, onOpenMem
   const [voiceSettings, setVoiceSettings] = useState<VoiceSettings>(defaultVoiceSettings);
   const [voiceSettingsLoaded, setVoiceSettingsLoaded] = useState(false);
   const [availableVoices, setAvailableVoices] = useState<SpeechSynthesisVoice[]>([]);
-  const [characterBarLayout, setCharacterBarLayout] = useState<CharacterBarLayout>('circles');
+  const [characterBarLayout, setCharacterBarLayout] = useState<CharacterBarLayout>('column');
   const [castMode, setCastMode] = useState<CastMode>('solo');
+  const [pinnedEndpointId, setPinnedEndpointId] = useState('');
+  const [pinnedEndpointLoaded, setPinnedEndpointLoaded] = useState(false);
+  const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
+  const [editingMessageContent, setEditingMessageContent] = useState('');
   const [listening, setListening] = useState(false);
   const endRef = useRef<HTMLDivElement>(null);
   const sendGuard = useRef(false);
   const narratorVoiceManuallySelected = useRef(false);
   const director = useRef(new DirectorEngine());
   const messagesRef = useRef<ChatMessage[]>([]);
+  const sessionsRef = useRef<RoleplayChatSession[]>([]);
+  const activeSessionRef = useRef('');
+  const sessionWriteRef = useRef<Promise<void>>(Promise.resolve());
   const voiceEndpoints = apiPool.getEndpoints().filter((endpoint) => endpoint.enabled);
+  const roleplayEndpoints = endpoints.filter((endpoint) => endpoint.enabled);
   const selectedCharacters = characters.filter((character) => selectedIds.includes(getCharacterId(character)));
 
   useEffect(() => {
@@ -258,29 +310,120 @@ export function RoleplayWorkspace({ characters, profile, onOpenStudio, onOpenMem
       : { ...current, narrator: { ...current.narrator, voiceURI: narratorVoice.voiceURI, voiceName: narratorVoice.name } });
   }, [availableVoices, voiceSettings.narrator.voiceURI]);
 
+  useEffect(() => {
+    let active = true;
+    void cryptoVault.get<string>('roleplay:pinned-endpoint')
+      .then((endpointId) => {
+        if (active && typeof endpointId === 'string') setPinnedEndpointId(endpointId);
+      })
+      .catch((loadError: unknown) => {
+        if (active) setError(loadError instanceof Error ? loadError.message : 'Unable to load the pinned roleplay model.');
+      })
+      .finally(() => {
+        if (active) setPinnedEndpointLoaded(true);
+      });
+    return () => { active = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!pinnedEndpointLoaded) return;
+    void cryptoVault.set('roleplay:pinned-endpoint', pinnedEndpointId).catch((saveError: unknown) => {
+      setError(saveError instanceof Error ? saveError.message : 'Unable to save the pinned roleplay model.');
+    });
+  }, [pinnedEndpointId, pinnedEndpointLoaded]);
+
   function updateMessages(nextMessages: ChatMessage[]) {
     messagesRef.current = nextMessages;
     setMessages(nextMessages);
   }
 
+  function updateSessions(nextSessions: RoleplayChatSession[]) {
+    sessionsRef.current = nextSessions;
+    setSessions(nextSessions);
+  }
+
+  async function persistSessionSnapshot(
+    sessionId: string,
+    nextMessages: ChatMessage[],
+    castIds: string[],
+    requestedTitle?: string,
+  ): Promise<void> {
+    const targetSessionId = sessionId || activeSessionRef.current;
+    if (!targetSessionId) return;
+    const now = new Date().toISOString();
+    const existing = sessionsRef.current.find((session) => session.id === targetSessionId);
+    const title = requestedTitle ?? (existing?.title && existing.title !== 'New Chat'
+      ? existing.title
+      : titleFromMessages(nextMessages));
+    const session: RoleplayChatSession = {
+      id: targetSessionId,
+      title,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+      castIds: [...castIds],
+      messages: nextMessages,
+    };
+    const nextSessions = [session, ...sessionsRef.current.filter((item) => item.id !== targetSessionId)]
+      .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+    activeSessionRef.current = targetSessionId;
+    updateSessions(nextSessions);
+    const write = sessionWriteRef.current.catch(() => undefined).then(async () => {
+      await Promise.all([
+        cryptoVault.set(CHAT_SESSIONS_KEY, nextSessions),
+        cryptoVault.set(ACTIVE_CHAT_SESSION_KEY, targetSessionId),
+        cryptoVault.set('roleplay:main', nextMessages),
+      ]);
+    });
+    sessionWriteRef.current = write;
+    await write;
+  }
+
   useEffect(() => {
     let active = true;
-    void cryptoVault.get<ChatMessage[]>('roleplay:main')
-      .then((saved) => {
-        if (active && saved) {
-          const cleaned = saved.map((message) => (
-            message.role === 'assistant' && message.characterName
-              ? { ...message, content: stripSpeakerPrefix(message.content, message.characterName, true) }
-              : message
-          ));
-          updateMessages(cleaned);
-          if (cleaned.some((message, index) => message.content !== saved[index].content)) {
-            void cryptoVault.set('roleplay:main', cleaned).catch((saveError: unknown) => {
-              if (active) setError(saveError instanceof Error ? saveError.message : 'Unable to save cleaned roleplay history.');
-            });
-          }
-        }
-      })
+    void (async () => {
+      const [storedSessions, storedActiveId, legacyMessages] = await Promise.all([
+        cryptoVault.get<unknown>(CHAT_SESSIONS_KEY),
+        cryptoVault.get<unknown>(ACTIVE_CHAT_SESSION_KEY),
+        cryptoVault.get<unknown>('roleplay:main'),
+      ]);
+      if (!active) return;
+      const loadedSessions = Array.isArray(storedSessions)
+        ? storedSessions.filter(isRoleplayChatSession)
+        : [];
+      let activeSession = loadedSessions.find((session) => session.id === storedActiveId);
+      if (!activeSession) activeSession = loadedSessions[0];
+      let nextSessions = loadedSessions;
+      if (!activeSession) {
+        const messagesFromLegacy = Array.isArray(legacyMessages) ? legacyMessages.filter(isChatMessage) : [];
+        const now = new Date().toISOString();
+        activeSession = {
+          id: crypto.randomUUID(),
+          title: titleFromMessages(messagesFromLegacy),
+          createdAt: messagesFromLegacy[0]?.createdAt ?? now,
+          updatedAt: now,
+          castIds: [],
+          messages: messagesFromLegacy,
+        };
+        nextSessions = [activeSession];
+      }
+      const cleanedMessages = activeSession.messages.map((message) => (
+        message.role === 'assistant' && message.characterName
+          ? { ...message, content: stripSpeakerPrefix(message.content, message.characterName, true) }
+          : message
+      ));
+      activeSession = { ...activeSession, messages: cleanedMessages };
+      nextSessions = [activeSession, ...nextSessions.filter((session) => session.id !== activeSession.id)];
+      activeSessionRef.current = activeSession.id;
+      setActiveSessionId(activeSession.id);
+      updateSessions(nextSessions);
+      setSelectedIds(activeSession.castIds);
+      updateMessages(cleanedMessages);
+      await Promise.all([
+        cryptoVault.set(CHAT_SESSIONS_KEY, nextSessions),
+        cryptoVault.set(ACTIVE_CHAT_SESSION_KEY, activeSession.id),
+        cryptoVault.set('roleplay:main', cleanedMessages),
+      ]);
+    })()
       .catch((loadError: unknown) => {
         if (active) setError(loadError instanceof Error ? loadError.message : 'Unable to load encrypted roleplay history.');
       })
@@ -289,6 +432,16 @@ export function RoleplayWorkspace({ characters, profile, onOpenStudio, onOpenMem
       });
     return () => { active = false; };
   }, []);
+
+  useEffect(() => {
+    if (loadingHistory || !activeSessionId) return;
+    const timer = window.setTimeout(() => {
+      void persistSessionSnapshot(activeSessionId, messages, selectedIds).catch((saveError: unknown) => {
+        setError(saveError instanceof Error ? saveError.message : 'Unable to save the current chat session.');
+      });
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [activeSessionId, loadingHistory, messages, selectedIds]);
 
   useEffect(() => {
     const availableIds = new Set(characters.map(getCharacterId));
@@ -310,7 +463,7 @@ export function RoleplayWorkspace({ characters, profile, onOpenStudio, onOpenMem
 
   async function persistChat(nextMessages: ChatMessage[]) {
     updateMessages(nextMessages);
-    await cryptoVault.set('roleplay:main', nextMessages);
+    await persistSessionSnapshot(activeSessionId, nextMessages, selectedIds);
   }
 
   function toggleCharacter(id: string) {
@@ -358,6 +511,146 @@ export function RoleplayWorkspace({ characters, profile, onOpenStudio, onOpenMem
     }
   }
 
+  async function saveEditedMessage(messageId: string) {
+    const updated = messagesRef.current.map((message) => message.id === messageId
+      ? { ...message, content: editingMessageContent.trim() }
+      : message);
+    try {
+      await persistChat(updated);
+      setEditingMessageId(null);
+      setEditingMessageContent('');
+      setError('');
+      setNotice('Message edit saved.');
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : 'Unable to save the edited message.');
+    }
+  }
+
+  async function regenerateTurn(message: ChatMessage) {
+    if (streaming || sendGuard.current) return;
+    const index = messagesRef.current.findIndex((item) => item.id === message.id);
+    const userMessage = messagesRef.current.slice(0, index).reverse().find((item) => item.role === 'user');
+    if (!userMessage) {
+      setError('Could not find the user prompt for this reply.');
+      return;
+    }
+    const userIndex = messagesRef.current.findIndex((item) => item.id === userMessage.id);
+    try {
+      await persistChat(messagesRef.current.slice(0, userIndex + 1));
+      await sendPrompt(userMessage.content, userMessage);
+    } catch (regenerateError) {
+      setError(regenerateError instanceof Error ? regenerateError.message : 'Unable to regenerate this reply.');
+    }
+  }
+
+  async function createNewChat() {
+    if (streaming || sendGuard.current) return;
+    try {
+      if (activeSessionId) await persistSessionSnapshot(activeSessionId, messagesRef.current, selectedIds);
+      const now = new Date().toISOString();
+      const session: RoleplayChatSession = {
+        id: crypto.randomUUID(),
+        title: 'New Chat',
+        createdAt: now,
+        updatedAt: now,
+        castIds: [...selectedIds],
+        messages: [],
+      };
+      const nextSessions = [session, ...sessionsRef.current];
+      updateSessions(nextSessions);
+      activeSessionRef.current = session.id;
+      setActiveSessionId(session.id);
+      updateMessages([]);
+      setHistoryOpen(false);
+      await Promise.all([
+        cryptoVault.set(CHAT_SESSIONS_KEY, nextSessions),
+        cryptoVault.set(ACTIVE_CHAT_SESSION_KEY, session.id),
+        cryptoVault.set('roleplay:main', []),
+      ]);
+      setError('');
+      setNotice('New chat started. Your previous conversation is saved in history.');
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : 'Unable to start a new chat.');
+    }
+  }
+
+  async function resumeChat(sessionId: string) {
+    const session = sessionsRef.current.find((item) => item.id === sessionId);
+    if (!session || streaming || sendGuard.current) return;
+    try {
+      if (activeSessionId) await persistSessionSnapshot(activeSessionId, messagesRef.current, selectedIds);
+      const latest = sessionsRef.current.find((item) => item.id === sessionId) ?? session;
+      activeSessionRef.current = latest.id;
+      setActiveSessionId(latest.id);
+      setSelectedIds(latest.castIds);
+      updateMessages(latest.messages);
+      setHistoryOpen(false);
+      await Promise.all([
+        cryptoVault.set(ACTIVE_CHAT_SESSION_KEY, latest.id),
+        cryptoVault.set('roleplay:main', latest.messages),
+      ]);
+      setError('');
+      setNotice(`Resumed "${latest.title}".`);
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : 'Unable to resume this chat.');
+    }
+  }
+
+  async function renameChat(sessionId: string) {
+    const session = sessionsRef.current.find((item) => item.id === sessionId);
+    if (!session) return;
+    const requested = window.prompt('Rename this chat:', session.title);
+    const title = requested?.trim().slice(0, 100);
+    if (!title) return;
+    const nextSessions = sessionsRef.current.map((item) => item.id === sessionId
+      ? { ...item, title, updatedAt: new Date().toISOString() }
+      : item);
+    updateSessions(nextSessions);
+    try {
+      await sessionWriteRef.current.catch(() => undefined);
+      await cryptoVault.set(CHAT_SESSIONS_KEY, nextSessions);
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : 'Unable to rename this chat.');
+    }
+  }
+
+  async function deleteChat(sessionId: string) {
+    const session = sessionsRef.current.find((item) => item.id === sessionId);
+    if (!session || !window.confirm(`Delete "${session.title}" and its saved messages?`)) return;
+    const nextSessions = sessionsRef.current.filter((item) => item.id !== sessionId);
+    updateSessions(nextSessions);
+    try {
+      await sessionWriteRef.current.catch(() => undefined);
+      if (sessionId === activeSessionId) {
+        const nextActive = nextSessions[0] ?? {
+          id: crypto.randomUUID(),
+          title: 'New Chat',
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          castIds: [...selectedIds],
+          messages: [],
+        };
+        const sessionsToSave = nextSessions.length > 0 ? nextSessions : [nextActive];
+        updateSessions(sessionsToSave);
+        activeSessionRef.current = nextActive.id;
+        setActiveSessionId(nextActive.id);
+        setSelectedIds(nextActive.castIds);
+        updateMessages(nextActive.messages);
+        await Promise.all([
+          cryptoVault.set(CHAT_SESSIONS_KEY, sessionsToSave),
+          cryptoVault.set(ACTIVE_CHAT_SESSION_KEY, nextActive.id),
+          cryptoVault.set('roleplay:main', nextActive.messages),
+        ]);
+      } else {
+        await cryptoVault.set(CHAT_SESSIONS_KEY, nextSessions);
+      }
+      setNotice(`Deleted "${session.title}".`);
+      setError('');
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : 'Unable to delete this chat.');
+    }
+  }
+
   async function streamCharacterReply(
     character: CharacterCardV2,
     prompt: string,
@@ -376,6 +669,7 @@ export function RoleplayWorkspace({ characters, profile, onOpenStudio, onOpenMem
       kind: 'dialogue',
     };
     let next = [...current, responseMessage];
+    let answeredModel = '';
     updateMessages(next);
     const input = [
       { role: 'system' as const, content: characterInstructions(character, lore, memory.context, profile, songwritingRequested) },
@@ -396,11 +690,21 @@ export function RoleplayWorkspace({ characters, profile, onOpenStudio, onOpenMem
     let response = '';
     try {
       response = await streamChatWithMcpTools('creative', input, {
+        endpointId: pinnedEndpointId || undefined,
+        onEndpointSelected: (endpoint) => {
+          answeredModel = `${endpoint.name} · ${endpoint.model}`;
+          next = next.map((message) => message.id === responseMessage.id ? { ...message, model: answeredModel } : message);
+          updateMessages(next);
+        },
         webCmdContext,
         onText: (text) => {
           response = text;
           next = next.map((message) => message.id === responseMessage.id
-            ? { ...message, content: stripSpeakerPrefix(response, character.data.name, selectedCharacters.length > 1) }
+            ? {
+                ...message,
+                content: stripSpeakerPrefix(response, character.data.name, selectedCharacters.length > 1),
+                ...(answeredModel ? { model: answeredModel } : {}),
+              }
             : message);
           updateMessages(next);
         },
@@ -415,13 +719,15 @@ export function RoleplayWorkspace({ characters, profile, onOpenStudio, onOpenMem
     }
     response = stripSpeakerPrefix(response.trim(), character.data.name, selectedCharacters.length > 1);
     if (!response) throw new Error(`${character.data.name} returned an empty response.`);
-    next = next.map((message) => message.id === responseMessage.id ? { ...message, content: response } : message);
+    next = next.map((message) => message.id === responseMessage.id
+      ? { ...message, content: response, ...(answeredModel ? { model: answeredModel } : {}) }
+      : message);
     updateMessages(next);
     const assessment = director.current.assess({ ...responseMessage, content: response }, next.slice(-8));
     if (assessment.shouldNarrate) {
       next = await appendNarratorBeat(next, assessment.reason);
     }
-    await cryptoVault.set('roleplay:main', next);
+    await persistSessionSnapshot(activeSessionId, next, selectedIds);
     return next;
   }
 
@@ -506,14 +812,14 @@ export function RoleplayWorkspace({ characters, profile, onOpenStudio, onOpenMem
       });
       const completed = initial.map((item) => item.id === commandMessage.id ? { ...item, content: result.output } : item);
       updateMessages(completed);
-      await cryptoVault.set('roleplay:main', completed);
+      await persistSessionSnapshot(activeSessionId, completed, selectedIds);
       setNotice('Web command completed · 0 tokens used.');
     } catch (commandError) {
       const detail = commandError instanceof Error ? commandError.message : 'Web command failed.';
       const failed = initial.map((item) => item.id === commandMessage.id ? { ...item, content: `Error: ${detail}` } : item);
       updateMessages(failed);
       try {
-        await cryptoVault.set('roleplay:main', failed);
+        await persistSessionSnapshot(activeSessionId, failed, selectedIds);
       } catch (saveError) {
         setError(`Web command failed and local history could not be saved: ${saveError instanceof Error ? saveError.message : 'storage error'}`);
       }
@@ -523,7 +829,7 @@ export function RoleplayWorkspace({ characters, profile, onOpenStudio, onOpenMem
     }
   }
 
-  async function sendPrompt(prompt: string): Promise<void> {
+  async function sendPrompt(prompt: string, existingUserMessage?: ChatMessage): Promise<void> {
     if (!prompt || streaming || sendGuard.current) return;
     if (selectedCharacters.length === 0) {
       setError('Select at least one character for this scene.');
@@ -534,16 +840,29 @@ export function RoleplayWorkspace({ characters, profile, onOpenStudio, onOpenMem
     setError('');
     setNotice('');
     setDraft('');
-    let next: ChatMessage[] = [...messages, {
-      id: crypto.randomUUID(),
-      role: 'user',
-      content: prompt,
-      createdAt: new Date().toISOString(),
-    }];
-    const turnUserMessage = next[next.length - 1];
+    const existingIndex = existingUserMessage
+      ? messagesRef.current.findIndex((message) => message.id === existingUserMessage.id)
+      : -1;
+    let next: ChatMessage[] = existingIndex >= 0
+      ? messagesRef.current.slice(0, existingIndex + 1)
+      : [...messagesRef.current, {
+          id: crypto.randomUUID(),
+          role: 'user' as const,
+          content: prompt,
+          createdAt: new Date().toISOString(),
+        }];
+    const turnUserMessage = existingIndex >= 0 && existingUserMessage
+      ? existingUserMessage
+      : next[next.length - 1];
+    if (!turnUserMessage) {
+      sendGuard.current = false;
+      setStreaming(false);
+      setError('Unable to prepare the roleplay turn.');
+      return;
+    }
     updateMessages(next);
     try {
-      await cryptoVault.set('roleplay:main', next);
+      await persistSessionSnapshot(activeSessionId, next, selectedIds);
       for (const character of selectedCharacters) {
         next = await streamCharacterReply(character, prompt, next);
       }
@@ -577,7 +896,7 @@ export function RoleplayWorkspace({ characters, profile, onOpenStudio, onOpenMem
       setError(message);
       setNotice('');
       try {
-        await cryptoVault.set('roleplay:main', messagesRef.current);
+        await persistSessionSnapshot(activeSessionId, messagesRef.current, selectedIds);
       } catch (saveError) {
         setError(`${message} Chat history could not be saved: ${saveError instanceof Error ? saveError.message : 'storage error'}`);
       }
@@ -747,12 +1066,27 @@ export function RoleplayWorkspace({ characters, profile, onOpenStudio, onOpenMem
     }
   }
 
+  const latestAssistantMessageId = [...messages].reverse().find((item) => item.role === 'assistant' && item.kind === 'dialogue')?.id;
+
   return (
-    <div className="flex min-h-0 flex-1 flex-col">
+    <div className="relative flex min-h-0 flex-1 flex-col">
       <header className="border-b border-line px-5 py-3 sm:px-8">
-        <div className="mx-auto flex max-w-4xl flex-wrap items-center justify-between gap-3">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2 text-sm font-medium text-slate-200"><Radio size={16} className="text-accent" />Roleplay room</div>
           <div className="flex flex-wrap items-center gap-2">
+            <label className="flex items-center gap-2 rounded-lg border border-line px-2.5 py-1.5 text-[11px] text-slate-400">
+              <span className="shrink-0">Model</span>
+              <select value={pinnedEndpointId} onChange={(event) => setPinnedEndpointId(event.target.value)} className="max-w-56 min-w-28 truncate bg-transparent text-xs text-slate-200 focus:outline-none">
+                <option value="">Auto Pool</option>
+                {roleplayEndpoints.map((endpoint) => <option key={endpoint.id} value={endpoint.id}>{endpoint.name} · {endpoint.model}</option>)}
+              </select>
+            </label>
+            <button type="button" onClick={() => void createNewChat()} disabled={streaming} className="inline-flex items-center gap-1.5 rounded-lg border border-line px-2.5 py-1.5 text-xs text-slate-300 hover:border-accent/40 disabled:opacity-40">
+              <Plus size={13} />New Chat
+            </button>
+            <button type="button" onClick={() => setHistoryOpen(true)} className="inline-flex items-center gap-1.5 rounded-lg border border-line px-2.5 py-1.5 text-xs text-slate-300 hover:border-accent/40">
+              <MessageSquare size={13} />Chats / History <span className="text-slate-500">{sessions.length}</span>
+            </button>
             <button type="button" disabled={!selectedCharacters[0]} onClick={() => {
               const character = selectedCharacters[0];
               if (character) onOpenMemory(getCharacterId(character), character.data.name);
@@ -777,7 +1111,7 @@ export function RoleplayWorkspace({ characters, profile, onOpenStudio, onOpenMem
             <button type="button" onClick={() => voiceEnabled ? voiceEngine.stop() : setVoiceEnabled(true)} title={voiceEnabled ? 'Stop voice playback' : 'Enable voice replies'} className="rounded-lg border border-line p-2 text-slate-400 hover:text-white">{voiceEnabled ? <VolumeX size={15} /> : <Volume2 size={15} />}</button>
           </div>
         </div>
-        <details className="mx-auto mt-3 max-w-4xl rounded-lg border border-line bg-ink/40 px-3 py-2">
+        <details className="mx-auto mt-3 w-full max-w-6xl rounded-lg border border-line bg-ink/40 px-3 py-2">
           <summary className="cursor-pointer text-xs font-medium text-slate-300">Voice Settings</summary>
           <div className="mt-3 grid gap-3 sm:grid-cols-[minmax(12rem,1.3fr)_1fr_1fr_1fr_auto] sm:items-end">
             <label className="text-[11px] text-slate-400">Narrator voice
@@ -814,82 +1148,57 @@ export function RoleplayWorkspace({ characters, profile, onOpenStudio, onOpenMem
           </div>
           <p className="mt-2 text-[10px] leading-4 text-slate-600">Narrator voice and prosody settings are encrypted in the local vault. Characters use their saved card profile or contrasting group defaults.</p>
         </details>
-        <div className="mx-auto mt-3 flex w-full max-w-4xl flex-col gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="mr-1 text-[10px] font-semibold uppercase tracking-wider text-slate-600">Scene cast</span>
-            <div className="inline-flex rounded-lg border border-line p-0.5">
-              {(['solo', 'multi'] as const).map((cast) => (
-                <button key={cast} type="button" onClick={() => {
-                  setCastMode(cast);
-                  if (cast === 'solo' && selectedIds.length > 1) setSelectedIds((current) => current.slice(0, 1));
-                }} aria-pressed={castMode === cast} className={`rounded-md px-2.5 py-1 text-[10px] capitalize ${castMode === cast ? 'bg-accent/15 text-violet-200' : 'text-slate-500 hover:text-white'}`}>{cast}</button>
-              ))}
-            </div>
-            <div className="ml-auto inline-flex rounded-lg border border-line p-0.5" aria-label="Character bar layout">
-              <button type="button" onClick={() => setCharacterBarLayout('circles')} aria-label="Circular avatar bar" title="Circular avatar bar" aria-pressed={characterBarLayout === 'circles'} className={`rounded-md p-1.5 ${characterBarLayout === 'circles' ? 'bg-accent/15 text-violet-200' : 'text-slate-500 hover:text-white'}`}><Circle size={15} /></button>
-              <button type="button" onClick={() => setCharacterBarLayout('pills')} aria-label="Compact character pills" title="Compact character pills" aria-pressed={characterBarLayout === 'pills'} className={`rounded-md p-1.5 ${characterBarLayout === 'pills' ? 'bg-accent/15 text-violet-200' : 'text-slate-500 hover:text-white'}`}><LayoutGrid size={15} /></button>
-            </div>
-          </div>
-          {characterBarLayout === 'circles' ? (
-            <div className="scrollbar-thin flex items-start gap-4 overflow-x-auto px-1 pb-1">
-              {characters.map((character) => {
-                const id = getCharacterId(character);
-                const avatar = character.data.extensions.avatarDataUrl;
-                const isSelected = selectedIds.includes(id);
-                return (
-                  <div key={id} className="group relative flex w-16 shrink-0 flex-col items-center gap-1.5">
-                    <button type="button" onClick={() => toggleCharacter(id)} aria-pressed={isSelected} title={character.data.name} className={`grid h-12 w-12 place-items-center overflow-hidden rounded-full border-2 text-sm font-semibold text-white transition ${isSelected ? 'border-violet-300 ring-2 ring-violet-400/30 shadow-lg shadow-violet-500/20' : 'border-line bg-panel hover:border-slate-500'}`}>
-                      {typeof avatar === 'string' && avatar
-                        ? <img src={avatar} alt="" className="h-full w-full object-cover" />
-                        : <span className="bg-gradient-to-br from-violet-500/70 to-indigo-500/70 grid h-full w-full place-items-center">{character.data.name.trim().slice(0, 2).toUpperCase() || '?'}</span>}
-                    </button>
-                    <span className={`w-full truncate text-center text-[10px] ${isSelected ? 'text-violet-200' : 'text-slate-400'}`} title={character.data.name}>{character.data.name}</span>
-                    <div className="absolute -right-1 top-0 flex gap-0.5 rounded-full border border-line bg-panel p-0.5">
-                      <button type="button" onClick={() => onOpenStudio(character)} title={`Edit ${character.data.name}`} aria-label={`Edit ${character.data.name}`} className="rounded-full p-1 text-slate-400 hover:text-white"><Pencil size={10} /></button>
-                      <button type="button" onClick={() => void deleteCharacter(character)} title={`Delete ${character.data.name}`} aria-label={`Delete ${character.data.name}`} className="rounded-full p-1 text-slate-400 hover:text-rose-300"><Trash2 size={10} /></button>
-                    </div>
-                  </div>
-                );
-              })}
-              <button type="button" onClick={() => onOpenStudio({
-            spec: 'chara_card_v2',
-            spec_version: '2.0',
-            data: {
-              name: 'Untitled Character',
-              description: '',
-              personality: '',
-              backstory: '',
-              scenario: '',
-              first_mes: '',
-              alternate_greetings: [],
-              mes_example: '',
-              creator_notes: '',
-              character_book: { entries: [] },
-              extensions: {},
-            },
-              })} className="flex w-16 shrink-0 flex-col items-center gap-1.5 text-[10px] text-slate-500 hover:text-white">
-                <span className="grid h-12 w-12 place-items-center rounded-full border border-dashed border-line text-slate-400 hover:border-accent/50 hover:text-violet-200"><Plus size={18} /></span>+ Add
-              </button>
-            </div>
-          ) : (
-            <div className="flex flex-wrap items-center gap-2">
-              {characters.map((character) => {
-                const id = getCharacterId(character);
-                return (
-                  <div key={id} className={`flex items-center rounded-full border ${selectedIds.includes(id) ? 'border-accent/40 bg-accent/10' : 'border-line'}`}>
-                    <button type="button" onClick={() => toggleCharacter(id)} aria-pressed={selectedIds.includes(id)} className={`rounded-l-full px-3 py-1.5 text-xs ${selectedIds.includes(id) ? 'text-violet-200' : 'text-slate-500 hover:text-white'}`}>{character.data.name}</button>
-                    <button type="button" onClick={() => onOpenStudio(character)} title={`Edit ${character.data.name}`} aria-label={`Edit ${character.data.name}`} className="px-1.5 py-1.5 text-slate-500 hover:text-white"><Pencil size={12} /></button>
-                    <button type="button" onClick={() => void deleteCharacter(character)} title={`Delete ${character.data.name}`} aria-label={`Delete ${character.data.name}`} className="rounded-r-full px-1.5 py-1.5 text-slate-500 hover:text-rose-300"><Trash2 size={12} /></button>
-                  </div>
-                );
-              })}
-              <button type="button" onClick={() => onOpenStudio()} className="inline-flex items-center gap-1 rounded-full border border-dashed border-line px-3 py-1.5 text-xs text-slate-400 hover:border-accent/40 hover:text-white"><Plus size={13} />Add</button>
-            </div>
-          )}
-          {characters.length > 0 && <button type="button" onClick={() => void startScene()} className="self-end rounded-lg border border-line px-3 py-1.5 text-xs text-slate-300 hover:bg-white/5">Start scene</button>}
-        </div>
       </header>
 
+      <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
+        <aside className="max-h-64 min-h-0 shrink-0 overflow-y-auto border-b border-line bg-ink/40 p-3 lg:max-h-none lg:w-72 lg:border-b-0 lg:border-r">
+          <div className="mb-3 flex items-center justify-between gap-2">
+            <div>
+              <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-300">Characters</h2>
+              <p className="mt-1 text-[10px] text-slate-500">{castMode === 'solo' ? 'Solo scene' : 'Multi-character cast'}</p>
+            </div>
+            <div className="inline-flex rounded-lg border border-line p-0.5" aria-label="Character list layout">
+              <button type="button" onClick={() => setCharacterBarLayout('column')} aria-label="Column List" title="Column List" aria-pressed={characterBarLayout === 'column'} className={`rounded-md px-2 py-1.5 text-[10px] ${characterBarLayout === 'column' ? 'bg-accent/15 text-violet-200' : 'text-slate-500 hover:text-white'}`}><List size={14} /></button>
+              <button type="button" onClick={() => setCharacterBarLayout('row')} aria-label="Compact Row" title="Compact Row" aria-pressed={characterBarLayout === 'row'} className={`rounded-md px-2 py-1.5 text-[10px] ${characterBarLayout === 'row' ? 'bg-accent/15 text-violet-200' : 'text-slate-500 hover:text-white'}`}><LayoutGrid size={14} /></button>
+            </div>
+          </div>
+          <div className="mb-3 inline-flex w-full rounded-lg border border-line p-0.5">
+            {(['solo', 'multi'] as const).map((cast) => (
+              <button key={cast} type="button" onClick={() => {
+                setCastMode(cast);
+                if (cast === 'solo' && selectedIds.length > 1) setSelectedIds((current) => current.slice(0, 1));
+              }} aria-pressed={castMode === cast} className={`flex-1 rounded-md px-2.5 py-1.5 text-[10px] capitalize ${castMode === cast ? 'bg-accent/15 text-violet-200' : 'text-slate-500 hover:text-white'}`}>{cast}</button>
+            ))}
+          </div>
+          <div className={`${characterBarLayout === 'column' ? 'flex flex-col gap-2' : 'scrollbar-thin flex gap-2 overflow-x-auto pb-2'}`}>
+            {characters.map((character) => {
+              const id = getCharacterId(character);
+              const avatar = character.data.extensions.avatarDataUrl;
+              const isSelected = selectedIds.includes(id);
+              return (
+                <div key={id} className={`group flex min-w-0 items-center gap-2 rounded-xl border p-2 transition ${isSelected ? 'border-accent/40 bg-accent/10 shadow-sm shadow-violet-500/10' : 'border-line bg-panel/50 hover:border-slate-500'} ${characterBarLayout === 'row' ? 'w-56 shrink-0 lg:w-full' : 'w-full'}`}>
+                  <button type="button" onClick={() => toggleCharacter(id)} aria-pressed={isSelected} title={character.data.name} className="flex min-w-0 flex-1 items-center gap-3 text-left">
+                    <span className={`grid h-10 w-10 shrink-0 place-items-center overflow-hidden rounded-full border text-xs font-semibold text-white ${isSelected ? 'border-violet-300 ring-2 ring-violet-400/20' : 'border-line bg-ink'}`}>
+                      {typeof avatar === 'string' && avatar
+                        ? <img src={avatar} alt="" className="h-full w-full object-cover" />
+                        : <span className="grid h-full w-full place-items-center bg-gradient-to-br from-violet-500/70 to-indigo-500/70">{character.data.name.trim().slice(0, 2).toUpperCase() || '?'}</span>}
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-xs font-semibold text-white">{character.data.name}</span>
+                      <span className="mt-0.5 block truncate text-[10px] text-slate-500">{character.data.personality || character.data.description || 'No character tagline yet.'}</span>
+                    </span>
+                  </button>
+                  <button type="button" onClick={() => toggleCharacter(id)} aria-label={`${isSelected ? 'Remove' : 'Add'} ${character.data.name} ${castMode === 'solo' ? 'to solo scene' : 'to cast'}`} aria-pressed={isSelected} className={`grid h-7 w-7 shrink-0 place-items-center rounded-full border ${isSelected ? 'border-accent/30 bg-accent/15 text-violet-200' : 'border-line text-slate-600 hover:text-white'}`}><Check size={13} /></button>
+                  <button type="button" onClick={() => onOpenStudio(character)} title={`Edit ${character.data.name}`} aria-label={`Edit ${character.data.name}`} className="rounded-md p-1 text-slate-500 hover:text-white"><Pencil size={12} /></button>
+                  <button type="button" onClick={() => void deleteCharacter(character)} title={`Delete ${character.data.name}`} aria-label={`Delete ${character.data.name}`} className="rounded-md p-1 text-slate-500 hover:text-rose-300"><Trash2 size={12} /></button>
+                </div>
+              );
+            })}
+          </div>
+          <button type="button" onClick={() => onOpenStudio()} className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl border border-dashed border-line px-3 py-2.5 text-xs text-slate-400 hover:border-accent/40 hover:text-white"><Plus size={14} />Add Character</button>
+          {characters.length > 0 && <button type="button" onClick={() => void startScene()} className="mt-2 w-full rounded-lg border border-line px-3 py-2 text-xs text-slate-300 hover:bg-white/5">Start scene</button>}
+        </aside>
+        <main className="flex min-h-0 min-w-0 flex-1 flex-col">
       {characters.length === 0 ? (
         <div className="m-auto max-w-xl px-6 text-center">
           <div className="mx-auto grid h-14 w-14 place-items-center rounded-2xl bg-accent/10 text-accent"><Sparkles size={25} /></div>
@@ -908,18 +1217,29 @@ export function RoleplayWorkspace({ characters, profile, onOpenStudio, onOpenMem
               {!loadingHistory && messages.length === 0 && <p className="mt-6 rounded-xl border border-dashed border-line p-5 text-center text-sm text-slate-500">Select one or more characters and start a scene, or send a prompt below.</p>}
               {messages.map((message, messageIndex) => {
                 const previousUserMessage = messages.slice(0, messageIndex).reverse().find((item) => item.role === 'user');
+                const isLatestAssistant = message.id === latestAssistantMessageId;
+                const messageCharacter = characters.find((item) => getCharacterId(item) === message.characterId);
+                const messageAvatar = messageCharacter?.data.extensions.avatarDataUrl;
+                const isEditing = editingMessageId === message.id;
                 const canCopyLyrics = message.role === 'assistant'
                   && message.kind === 'dialogue'
                   && (Boolean(previousUserMessage && detectSongwritingIntent(previousUserMessage.content))
                     || /♪|\[(?:verse|chorus)\b/i.test(message.content));
                 return (
                 <article key={message.id} className={`group flex gap-3 ${message.role === 'user' ? 'flex-row-reverse' : ''}`}>
-                  <div className={`grid h-8 w-8 shrink-0 place-items-center rounded-lg ${message.role === 'user' ? 'bg-slate-700 text-slate-200' : message.kind === 'narrator' ? 'bg-mint/10 text-mint' : 'bg-accent/15 text-accent'}`}>
-                    {message.role === 'user' ? (profile.displayName?.[0]?.toUpperCase() ?? 'U') : message.kind === 'narrator' ? <WandSparkles size={15} /> : <Sparkles size={15} />}
+                  <div className={`grid h-9 w-9 shrink-0 place-items-center overflow-hidden rounded-full border ${message.role === 'user' ? 'border-slate-600 bg-slate-700 text-slate-200' : message.kind === 'narrator' ? 'border-mint/20 bg-mint/10 text-mint' : 'border-accent/30 bg-accent/15 text-accent'}`}>
+                    {message.role === 'user'
+                      ? <span className="text-xs font-semibold">{profile.displayName?.[0]?.toUpperCase() ?? 'U'}</span>
+                      : typeof messageAvatar === 'string' && messageAvatar
+                        ? <img src={messageAvatar} alt="" className="h-full w-full object-cover" />
+                        : message.kind === 'narrator'
+                          ? <WandSparkles size={15} />
+                          : <span className="text-[10px] font-semibold">{(message.characterName ?? 'C').trim().slice(0, 2).toUpperCase()}</span>}
                   </div>
-                  <div className={`max-w-[85%] rounded-2xl px-4 py-3 ${message.role === 'user' ? 'bg-[#1c2432] text-slate-100' : message.kind === 'narrator' ? 'border border-mint/15 bg-mint/[0.04] text-slate-300' : 'border border-line bg-panel/80 text-slate-200'}`}>
+                  <div className={`min-w-0 max-w-[88%] rounded-2xl px-4 py-3 ${message.role === 'user' ? 'bg-[#1c2432] text-slate-100' : message.kind === 'narrator' ? 'border border-mint/15 bg-mint/[0.04] text-slate-300' : 'border border-line bg-panel/80 text-slate-200'}`}>
                     <div className="mb-1 flex items-center gap-2">
                       <span className="text-xs font-medium text-slate-400">{message.role === 'user' ? profile.displayName || 'You' : message.characterName ?? 'Character'}</span>
+                      {message.model && <span className="max-w-48 truncate rounded-full border border-line px-1.5 py-0.5 text-[9px] text-slate-500" title={message.model}>{message.model}</span>}
                       <time className="text-[10px] text-slate-600">{new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' }).format(new Date(message.createdAt))}</time>
                       <button type="button" disabled={streaming} onClick={() => void rewindFromMessage(message.id)} title="Rewind chat from this message" aria-label="Rewind chat from this message" className="rounded p-1 text-slate-600 hover:text-rose-300 disabled:opacity-40"><Trash2 size={11} /></button>
                     </div>
@@ -932,9 +1252,19 @@ export function RoleplayWorkspace({ characters, profile, onOpenStudio, onOpenMem
                         <pre className="max-h-80 overflow-auto whitespace-pre-wrap break-words text-xs leading-5 text-slate-300">{message.content}</pre>
                       </div>
                     ) : (
-                      <p className="whitespace-pre-wrap text-sm leading-6">{message.role === 'assistant' && message.characterName && message.kind === 'dialogue'
-                        ? stripSpeakerPrefix(message.content, message.characterName, false) || (streaming ? <span className="animate-pulse text-slate-500">Thinking…</span> : '')
-                        : message.content || (streaming ? <span className="animate-pulse text-slate-500">Thinking…</span> : '')}</p>
+                      isEditing ? (
+                        <div className="min-w-[min(28rem,70vw)]">
+                          <textarea value={editingMessageContent} onChange={(event) => setEditingMessageContent(event.target.value)} rows={Math.min(10, Math.max(3, editingMessageContent.split('\n').length))} className="w-full resize-y rounded-lg border border-line bg-ink/70 p-2 text-sm leading-6 text-white focus:border-accent/50 focus:outline-none" />
+                          <div className="mt-2 flex justify-end gap-2">
+                            <button type="button" onClick={() => { setEditingMessageId(null); setEditingMessageContent(''); }} className="rounded-md border border-line px-2.5 py-1 text-xs text-slate-400 hover:text-white">Cancel</button>
+                            <button type="button" onClick={() => void saveEditedMessage(message.id)} disabled={!editingMessageContent.trim()} className="rounded-md bg-accent px-2.5 py-1 text-xs font-medium text-ink disabled:opacity-40">Save edit</button>
+                          </div>
+                        </div>
+                      ) : (
+                        <p className="whitespace-pre-wrap break-words text-sm leading-6">{message.role === 'assistant' && message.characterName && message.kind === 'dialogue'
+                          ? stripSpeakerPrefix(message.content, message.characterName, false) || (streaming ? <span className="animate-pulse text-slate-500">Thinking…</span> : '')
+                          : message.content || (streaming ? <span className="animate-pulse text-slate-500">Thinking…</span> : '')}</p>
+                      )
                     )}
                     {message.role === 'assistant' && message.content && message.kind !== 'webcmd' && <div className="mt-2 flex gap-3 opacity-60 transition group-hover:opacity-100">
                       <button type="button" onClick={() => void speakMessage(message)} className="inline-flex items-center gap-1 text-[10px] text-slate-400 hover:text-white"><AudioLines size={12} />Speak</button>
@@ -942,6 +1272,11 @@ export function RoleplayWorkspace({ characters, profile, onOpenStudio, onOpenMem
                         <button type="button" onClick={() => void promoteToExamples(message)} className="text-[10px] text-slate-400 hover:text-mint">Promote to examples</button>
                         {canCopyLyrics && <button type="button" onClick={() => void copyLyrics(message)} className="inline-flex items-center gap-1 text-[10px] text-slate-400 hover:text-white"><Copy size={11} />Copy Lyrics</button>}
                       </>}
+                    </div>}
+                    {isLatestAssistant && message.kind === 'dialogue' && !isEditing && <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-line/60 pt-2">
+                      <button type="button" onClick={() => { setEditingMessageId(message.id); setEditingMessageContent(message.content); }} className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10px] text-slate-400 hover:bg-white/5 hover:text-white"><Pencil size={11} />Edit</button>
+                      <button type="button" disabled={streaming} onClick={() => void regenerateTurn(message)} className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10px] text-slate-400 hover:bg-white/5 hover:text-white disabled:opacity-40"><RotateCcw size={11} />Regenerate</button>
+                      <button type="button" disabled={streaming} onClick={() => void rewindFromMessage(message.id)} className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10px] text-slate-400 hover:bg-rose-400/10 hover:text-rose-200 disabled:opacity-40"><Trash2 size={11} />Delete / Rewind</button>
                     </div>}
                   </div>
                 </article>
@@ -969,6 +1304,48 @@ export function RoleplayWorkspace({ characters, profile, onOpenStudio, onOpenMem
           </div>
         </>
       )}
+        </main>
+      </div>
+      {historyOpen && <div className="absolute inset-0 z-30 flex justify-end bg-black/55" onMouseDown={(event) => {
+        if (event.target === event.currentTarget) setHistoryOpen(false);
+      }}>
+        <aside aria-label="Saved chat history" className="flex h-full w-full max-w-md flex-col border-l border-line bg-panel shadow-2xl">
+          <div className="flex items-center justify-between border-b border-line px-5 py-4">
+            <div>
+              <h2 className="text-sm font-semibold text-white">Chats / History</h2>
+              <p className="mt-1 text-[11px] text-slate-500">Saved locally in your encrypted vault.</p>
+            </div>
+            <button type="button" onClick={() => setHistoryOpen(false)} aria-label="Close chat history" className="rounded-lg p-2 text-slate-400 hover:bg-white/5 hover:text-white"><X size={16} /></button>
+          </div>
+          <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-4">
+            {sessions.length === 0 && <p className="rounded-xl border border-dashed border-line p-5 text-center text-xs text-slate-500">No saved chats yet. Start a conversation or create a new chat to save it here.</p>}
+            {sessions.map((session) => {
+              const castNames = session.castIds.map((id) => characters.find((character) => getCharacterId(character) === id)?.data.name).filter(Boolean);
+              return (
+                <article key={session.id} className={`rounded-xl border p-3 ${session.id === activeSessionId ? 'border-accent/35 bg-accent/5' : 'border-line bg-ink/30'}`}>
+                  <div className="flex items-start justify-between gap-3">
+                    <button type="button" onClick={() => void resumeChat(session.id)} className="min-w-0 flex-1 text-left">
+                      <span className="flex items-center gap-2 truncate text-xs font-semibold text-slate-100">
+                        {session.id === activeSessionId && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-mint" />}
+                        {session.title}
+                      </span>
+                      <span className="mt-1 block text-[10px] text-slate-500">{castNames.length ? castNames.join(', ') : 'No cast selected'} · {session.messages.length} messages</span>
+                      <time className="mt-1 block text-[10px] text-slate-600">{new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(session.updatedAt))}</time>
+                    </button>
+                    <div className="flex shrink-0 items-center gap-1">
+                      <button type="button" onClick={() => void renameChat(session.id)} title="Rename chat" aria-label={`Rename ${session.title}`} className="rounded-md p-1.5 text-slate-500 hover:bg-white/5 hover:text-white"><Pencil size={13} /></button>
+                      <button type="button" onClick={() => void deleteChat(session.id)} title="Delete chat" aria-label={`Delete ${session.title}`} className="rounded-md p-1.5 text-slate-500 hover:bg-rose-400/10 hover:text-rose-200"><Trash2 size={13} /></button>
+                    </div>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+          <div className="border-t border-line p-4">
+            <button type="button" onClick={() => void createNewChat()} disabled={streaming} className="flex w-full items-center justify-center gap-2 rounded-lg bg-accent px-3 py-2.5 text-xs font-semibold text-ink disabled:opacity-40"><Plus size={14} />New Chat</button>
+          </div>
+        </aside>
+      </div>}
     </div>
   );
 }

@@ -4,9 +4,9 @@ export default {
   theme: {
     extend: {
       colors: {
-        ink: '#090b11',
-        panel: '#11151f',
-        line: '#252c3b',
+        ink: 'rgb(var(--color-ink) / <alpha-value>)',
+        panel: 'rgb(var(--color-panel) / <alpha-value>)',
+        line: 'rgb(var(--color-line) / <alpha-value>)',
         accent: '#a78bfa',
         mint: '#6ee7c2',
       },

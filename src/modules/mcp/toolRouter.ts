@@ -4,7 +4,7 @@ import {
   type ApiToolCall,
   type ApiToolDefinition,
 } from '../../core/apiPool';
-import type { ApiRole } from '../../types';
+import type { ApiEndpoint, ApiRole } from '../../types';
 import {
   executeWebCommand,
   WEB_CMD_TOOL_DEFINITION,
@@ -20,6 +20,7 @@ export interface McpChatOptions {
   signal?: AbortSignal;
   maxToolRounds?: number;
   onText?: (text: string) => void;
+  onEndpointSelected?: (endpoint: ApiEndpoint) => void;
   onTokenUsage?: (tokens: number) => void;
   onToolTrace?: (entry: ToolCallTraceEntry) => void;
   webCmdContext?: WebCmdContext;
@@ -137,6 +138,7 @@ export async function streamChatWithMcpTools(
         const reader = apiPool.streamChat(role, messages, requestController.signal, {
           endpointId: options.endpointId,
           maxTokens: requestMaxTokens,
+          onEndpointSelected: options.onEndpointSelected,
           ...(tools.length
             ? {
                 tools,

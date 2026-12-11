@@ -9,8 +9,8 @@ import {
   LockKeyhole,
   PanelLeftClose,
   PanelLeftOpen,
+  Settings,
   Server,
-  Settings2,
   ShieldCheck,
   Sparkles,
   UserRound,
@@ -18,6 +18,7 @@ import {
 import { AgeGateModal, hasAcceptedAgeGate } from './components/AgeGateModal';
 import { ApiVaultModal } from './components/ApiVaultModal';
 import { ProfileModal } from './components/ProfileModal';
+import { applyTheme, getSavedTheme, SettingsModal, type ThemeMode } from './components/SettingsModal';
 import { VaultSettingsModal } from './components/VaultSettingsModal';
 import { apiPool } from './core/apiPool';
 import { cryptoVault, type VaultSettings } from './core/cryptoVault';
@@ -87,6 +88,12 @@ export default function App() {
   const [apiModalOpen, setApiModalOpen] = useState(false);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [vaultSettingsOpen, setVaultSettingsOpen] = useState(false);
+  const [settingsModalOpen, setSettingsModalOpen] = useState(false);
+  const [theme, setTheme] = useState<ThemeMode>(() => {
+    const savedTheme = getSavedTheme();
+    applyTheme(savedTheme);
+    return savedTheme;
+  });
   const [characterStudioOpen, setCharacterStudioOpen] = useState(false);
   const [mcpModalOpen, setMcpModalOpen] = useState(false);
   const [mcpError, setMcpError] = useState('');
@@ -384,7 +391,8 @@ export default function App() {
             <span className="truncate text-sm font-medium text-slate-200 sm:hidden">{currentMode.title}</span>
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            <button type="button" onClick={() => setApiModalOpen(true)} title="Manage API endpoints" className="rounded-lg border border-line p-2 text-slate-400 hover:border-accent/50 hover:text-white"><Settings2 size={17} /></button>
+            <button type="button" onClick={() => setApiModalOpen(true)} title="Manage API endpoints" className="rounded-lg border border-line p-2 text-slate-400 hover:border-accent/50 hover:text-white"><KeyRound size={17} /></button>
+            <button type="button" onClick={() => setSettingsModalOpen(true)} title="Settings" aria-label="Settings" className="rounded-lg border border-line p-2 text-slate-400 hover:border-accent/50 hover:text-white"><Settings size={17} /></button>
             <button type="button" onClick={() => setProfileModalOpen(true)} title="Edit local profile" className="rounded-lg border border-line p-2 text-slate-400 hover:border-accent/50 hover:text-white"><UserRound size={17} /></button>
             <button type="button" onClick={() => void lockVault()} title="Lock vault now" className="rounded-lg border border-line p-2 text-slate-400 hover:border-rose-400/50 hover:text-rose-200"><LockKeyhole size={17} /></button>
           </div>
@@ -392,6 +400,7 @@ export default function App() {
 
         {mode === 'roleplay' ? (
           <RoleplayWorkspace
+            endpoints={endpoints}
             characters={characters}
             profile={profile}
             onOpenStudio={openCharacterStudio}
@@ -438,6 +447,15 @@ export default function App() {
         onSetIdleTimeout={setIdleTimeout}
         onSetRememberOnDevice={setRememberOnDevice}
         onLockNow={lockVault}
+      />
+      <SettingsModal
+        isOpen={settingsModalOpen}
+        theme={theme}
+        onThemeChange={(nextTheme) => {
+          applyTheme(nextTheme);
+          setTheme(nextTheme);
+        }}
+        onClose={() => setSettingsModalOpen(false)}
       />
       <CharacterStudioModal
         isOpen={characterStudioOpen}
