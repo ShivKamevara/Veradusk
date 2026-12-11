@@ -269,7 +269,7 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
 
   return (
     <div className="fixed inset-0 z-40 overflow-y-auto bg-black/75 p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="api-vault-title">
-      <section className="mx-auto my-6 w-full max-w-5xl rounded-2xl border border-line bg-panel shadow-2xl shadow-black/60">
+      <section className="mx-auto my-0 flex max-h-[calc(100vh-2rem)] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-line bg-panel shadow-2xl shadow-black/60">
         <header className="flex items-start justify-between border-b border-line p-6">
           <div>
             <p className="text-xs font-semibold uppercase tracking-[0.2em] text-accent">Encrypted local storage</p>
@@ -280,14 +280,17 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
             <X size={20} />
           </button>
         </header>
-        <div className="grid gap-6 p-6 lg:grid-cols-[1fr_0.9fr]">
-          <div className="space-y-5">
+        <div className="min-h-0 max-h-[85vh] flex-1 overflow-y-auto pr-1">
+        <div className="grid grid-cols-1 items-start gap-6 p-6 lg:grid-cols-12">
+          <div className="min-w-0 space-y-5 lg:col-span-5">
             <section className="rounded-xl border border-accent/25 bg-accent/5 p-4">
-              <div className="flex items-start gap-3">
-                <span className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-accent/15 text-accent"><Cpu size={17} /></span>
-                <div className="min-w-0 flex-1">
-                  <h3 className="text-sm font-semibold text-white">Built-in Browser AI · No API Key</h3>
-                  <p className="mt-1 text-xs leading-5 text-slate-400">Run a small language model locally with WebGPU. Model weights are downloaded to this browser; prompts stay on your device.</p>
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex min-w-0 items-start gap-3">
+                  <span className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-accent/15 text-accent"><Cpu size={17} /></span>
+                  <div className="min-w-0 flex-1">
+                    <h3 className="text-sm font-semibold text-white">Built-in Browser AI · No API Key</h3>
+                    <p className="mt-1 text-xs leading-5 text-slate-400">Run a small language model locally with WebGPU. Model weights are downloaded to this browser; prompts stay on your device.</p>
+                  </div>
                 </div>
                 <label className="flex shrink-0 items-center gap-2 text-xs text-slate-300">
                   <input
@@ -491,29 +494,29 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
               {endpoints.length >= 20 && !editingId && <p className="text-xs text-amber-300">Pool limit reached (20 endpoints).</p>}
             </form>
           </div>
-          <div>
+          <div className="min-w-0 lg:col-span-7">
             <div className="mb-3 flex items-center justify-between">
               <h3 className="text-sm font-semibold text-white">Configured endpoints</h3>
               <span className="text-xs text-slate-500">{endpoints.length}/20</span>
             </div>
-            <div className="scrollbar-thin max-h-[34rem] space-y-2 overflow-y-auto pr-1">
+            <div className="space-y-2">
               {endpoints.length === 0 && <p className="rounded-xl border border-dashed border-line p-5 text-sm text-slate-500">No endpoints yet. Choose a preset or enter a compatible URL.</p>}
               {endpoints.map((endpoint) => {
                 const metrics = apiPool.getMetrics(endpoint.id);
                 return (
                   <article key={endpoint.id} className="rounded-xl border border-line bg-ink/50 p-3">
                   <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
+                    <div className="min-w-0 flex-1">
                       <div className="flex items-center gap-2">
                         <span className={`h-2 w-2 rounded-full ${endpoint.enabled ? 'bg-mint' : 'bg-slate-600'}`} />
                         <h4 className="truncate text-sm font-medium text-white">{endpoint.name}</h4>
                         <span className="rounded bg-white/5 px-1.5 py-0.5 text-[10px] text-slate-400">{endpoint.enabled ? 'enabled' : 'disabled'}</span>
                       </div>
-                      <p className="mt-1 truncate text-xs text-slate-500">{endpoint.model} · {endpoint.baseUrl}</p>
+                      <p className="mt-1 truncate text-xs text-slate-500" title={endpoint.model}>{endpoint.model} · {endpoint.baseUrl}</p>
                       <p className="mt-1 text-[10px] text-slate-500">{endpoint.roles.join(', ') || 'No roles'}</p>
                       {(metrics.latencyMs !== null || metrics.tokensPerSecond !== null) && <p className="mt-1 text-[10px] text-mint/80">{metrics.latencyMs !== null ? `${metrics.latencyMs} ms` : '—'}{metrics.tokensPerSecond !== null ? ` · ~${metrics.tokensPerSecond} tok/s` : ''}</p>}
                     </div>
-                    <div className="flex shrink-0 items-center gap-1">
+                    <div className="flex shrink-0 items-center gap-2">
                       <button type="button" title="Test endpoint" onClick={() => void testEndpoint(endpoint)} className="rounded p-1.5 text-slate-400 hover:bg-white/5 hover:text-mint"><FlaskConical size={15} /></button>
                       <button type="button" title={endpoint.enabled ? 'Disable endpoint' : 'Enable endpoint'} onClick={() => void saveEndpoints(endpoints.map((item) => item.id === endpoint.id ? { ...item, enabled: !item.enabled } : item))} className="rounded p-1.5 text-slate-400 hover:bg-white/5 hover:text-white"><Check size={15} /></button>
                       <button type="button" title="Edit endpoint" onClick={() => editEndpoint(endpoint)} className="rounded p-1.5 text-slate-400 hover:bg-white/5 hover:text-white"><Pencil size={15} /></button>
@@ -525,6 +528,7 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
               })}
             </div>
           </div>
+        </div>
         </div>
         <footer className="flex flex-col gap-2 border-t border-line px-6 py-3 text-xs sm:flex-row sm:items-center sm:justify-between">
           <span aria-live="polite" className="text-mint">{notice}</span>
