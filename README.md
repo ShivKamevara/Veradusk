@@ -69,6 +69,13 @@ IDs. FreeLLMAPI connects to `http://localhost:3001/v1` and can use its local
 router's `/models` list. Local Ollama, LM Studio / Jan, and FreeLLMAPI presets
 use a placeholder `local` key and require the local service to be running with
 browser access enabled.
+Use **Auto-Detect Local AI** in the API Vault to scan Ollama, LM Studio, Jan,
+Local OpenCode, and FreeLLMAPI. ModelFit reports browser-visible CPU, memory,
+and WebGL renderer information, estimates model-size fit, and can add
+OpenAI-compatible local models with suggested token limits and API roles.
+Loopback detection depends on browser CORS permissions; Ollama may need
+`OLLAMA_ORIGINS="*"` when launched for browser access. Local OpenCode is
+reported as a bridge service because its API is not OpenAI-compatible.
 
 **Browse 100+ Free APIs** opens a separately loaded directory fetched directly
 from the public Awesome Free LLM APIs catalog. The normalized catalog is cached

@@ -3,6 +3,13 @@ import { BookOpen, Check, Cpu, ExternalLink, FlaskConical, Pencil, Plus, Save, S
 import { apiPool, DEFAULT_MAX_TOKENS } from '../core/apiPool';
 import { getWebLlmStatus, isWebGpuAvailable, setWebLlmEnabled, subscribeWebLlmStatus } from '../core/webLlmProvider';
 import type { FreeApiProvider } from '../modules/vault/FreeApiDirectoryModal';
+import {
+  endpointForLocalModel,
+  hardwareProfileLabel,
+  scanLocalEngines,
+  type LocalModel,
+  type LocalModelFitScan,
+} from '../modules/vault/localModelFit';
 import { PROVIDER_PRESETS } from '../modules/vault/providerPresets';
 import type { ApiEndpoint, ApiRole } from '../types';
 
@@ -43,6 +50,8 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
   const [selectedPresetId, setSelectedPresetId] = useState('');
   const [freeDirectoryOpen, setFreeDirectoryOpen] = useState(false);
   const [webLlmStatus, setWebLlmStatus] = useState(getWebLlmStatus);
+  const [localScan, setLocalScan] = useState<LocalModelFitScan | null>(null);
+  const [scanningLocal, setScanningLocal] = useState(false);
   const modelFetchId = useRef(0);
 
   useEffect(() => subscribeWebLlmStatus(setWebLlmStatus), []);
@@ -223,6 +232,38 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
     return fetchModelsFor(draft.baseUrl, draft.apiKey);
   }
 
+  async function autoDetectLocalAi() {
+    setScanningLocal(true);
+    setError('');
+    setNotice('');
+    try {
+      setLocalScan(await scanLocalEngines());
+    } catch (scanError) {
+      setError(scanError instanceof Error ? scanError.message : 'Unable to scan local AI engines.');
+    } finally {
+      setScanningLocal(false);
+    }
+  }
+
+  async function addLocalModel(model: LocalModel) {
+    if (endpoints.length >= 20) {
+      setError('The local API pool supports up to 20 endpoints.');
+      return;
+    }
+    const alreadyAdded = endpoints.some((endpoint) =>
+      endpoint.baseUrl.replace(/\/+$/, '').toLowerCase() === model.baseUrl.toLowerCase()
+      && endpoint.model.toLowerCase() === model.id.toLowerCase(),
+    );
+    if (alreadyAdded) {
+      setNotice(`${model.id} is already configured in the API vault.`);
+      return;
+    }
+    const endpoint = endpointForLocalModel(model);
+    if (await saveEndpoints([...endpoints, endpoint])) {
+      setNotice(`${model.engineName} · ${model.id} added and configured for ${model.roles.join(', ')}.`);
+    }
+  }
+
   const selectedPreset = PROVIDER_PRESETS.find((preset) => preset.id === selectedPresetId);
   const webGpuAvailable = isWebGpuAvailable();
 
@@ -275,6 +316,72 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
                   )}
                   {webLlmStatus.enabled && <p className="mt-2 break-all text-[10px] text-slate-600">Model: {webLlmStatus.modelId}</p>}
                 </>
+              )}
+            </section>
+            <section className="rounded-xl border border-line bg-ink/40 p-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <h3 className="text-sm font-semibold text-white">Local AI · ModelFit</h3>
+                  <p className="mt-1 text-xs leading-5 text-slate-400">Scan loopback services and estimate model fit from this browser’s hardware profile. Detection stays on-device.</p>
+                  {localScan && <span className="mt-2 inline-flex rounded-full border border-line bg-panel px-2.5 py-1 text-[10px] text-slate-300">{hardwareProfileLabel(localScan.hardware)}</span>}
+                </div>
+                <button type="button" onClick={() => void autoDetectLocalAi()} disabled={scanningLocal} className="inline-flex shrink-0 items-center gap-2 rounded-lg border border-line px-3 py-2 text-xs font-medium text-slate-200 hover:border-accent/40 disabled:opacity-50">
+                  <Cpu size={14} />{scanningLocal ? 'Scanning local services…' : 'Auto-Detect Local AI'}
+                </button>
+              </div>
+              {localScan && (
+                <div className="mt-3 space-y-2">
+                  {localScan.engines.map((engine) => (
+                    <article key={engine.id} className="rounded-lg border border-line bg-panel/60 p-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className={`h-2 w-2 rounded-full ${engine.status === 'connected' ? 'bg-mint' : engine.status === 'cors-blocked' ? 'bg-amber-300' : 'bg-slate-600'}`} />
+                        <h4 className="text-xs font-medium text-white">{engine.name}</h4>
+                        <span className={`rounded-full px-2 py-0.5 text-[9px] ${engine.status === 'connected' ? 'bg-mint/10 text-mint' : engine.status === 'cors-blocked' ? 'bg-amber-300/10 text-amber-200' : 'bg-white/5 text-slate-500'}`}>
+                          {engine.status === 'connected' ? 'Connected' : engine.status === 'cors-blocked' ? 'CORS / unreachable' : 'Not detected'}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-[10px] leading-4 text-slate-500">{engine.detail}</p>
+                      {engine.status === 'cors-blocked' && engine.id === 'ollama' && (
+                        <p className="mt-2 rounded-md border border-amber-300/10 bg-amber-300/5 p-2 text-[10px] leading-4 text-amber-100/80">
+                          Allow browser access and restart Ollama, for example: <code className="font-mono">OLLAMA_ORIGINS="*" ollama serve</code>
+                        </p>
+                      )}
+                      {engine.status === 'cors-blocked' && engine.id !== 'ollama' && (
+                        <p className="mt-2 text-[10px] leading-4 text-amber-100/70">Check that the local service is running and permits requests from this browser origin.</p>
+                      )}
+                      {engine.id === 'opencode' && engine.status === 'connected' && <p className="mt-2 text-[10px] text-slate-400">Use the Local OpenCode Server card in Dev Swarm to send prompts; it is not an OpenAI-compatible API endpoint.</p>}
+                      {engine.models.map((model) => {
+                        const exists = endpoints.some((endpoint) =>
+                          endpoint.baseUrl.replace(/\/+$/, '').toLowerCase() === model.baseUrl.toLowerCase()
+                          && endpoint.model.toLowerCase() === model.id.toLowerCase(),
+                        );
+                        const fitStyle = model.fit === 'Optimal Fit'
+                          ? 'border-mint/20 bg-mint/5 text-mint'
+                          : model.fit === 'Balanced'
+                            ? 'border-sky-300/20 bg-sky-300/5 text-sky-200'
+                            : 'border-amber-300/20 bg-amber-300/5 text-amber-200';
+                        return (
+                          <div key={`${engine.id}:${model.id}`} className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-md border border-line/70 px-2.5 py-2">
+                            <div className="min-w-0">
+                              <p className="break-all text-[11px] text-slate-200">{model.id}</p>
+                              <div className="mt-1 flex flex-wrap gap-1.5 text-[9px]">
+                                <span className={`rounded border px-1.5 py-0.5 ${fitStyle}`}>{model.fit}</span>
+                                <span className="rounded bg-white/5 px-1.5 py-0.5 text-slate-400">{model.parametersBillions === null ? 'Size unknown' : `${model.parametersBillions}B params`}</span>
+                                <span className="rounded bg-white/5 px-1.5 py-0.5 text-slate-400">max {model.maxTokens.toLocaleString()} tokens</span>
+                                <span className="rounded bg-white/5 px-1.5 py-0.5 text-slate-400">{model.roles.map((role) => role === 'fast_utility' ? 'Fast Utility' : role === 'creative' ? 'Primary RP' : 'Dev Swarm').join(' · ')}</span>
+                              </div>
+                            </div>
+                            <button type="button" disabled={exists || endpoints.length >= 20 || isSaving} onClick={() => void addLocalModel(model)} className="shrink-0 rounded-md border border-accent/25 px-2.5 py-1.5 text-[10px] text-violet-200 hover:bg-accent/10 disabled:opacity-40">
+                              {exists ? 'Already added' : '1-Click Add & Configure'}
+                            </button>
+                          </div>
+                        );
+                      })}
+                      {engine.status === 'connected' && engine.models.length === 0 && engine.openAiCompatible && <p className="mt-2 text-[10px] text-slate-500">No model IDs were returned. Open the service and load or select a model, then scan again.</p>}
+                    </article>
+                  ))}
+                  <p className="text-right text-[9px] text-slate-600">Scanned {new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit', second: '2-digit' }).format(new Date(localScan.scannedAt))}</p>
+                </div>
               )}
             </section>
             {endpoints.length === 0 && !editingId && (
