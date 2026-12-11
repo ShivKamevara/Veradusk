@@ -54,6 +54,13 @@ recognition without an API. The optional OpenAI-compatible speech mode sends
 audio requests directly to a configured provider's `/audio/speech` endpoint;
 local Kokoro-compatible servers can be configured as endpoints too.
 
+The API Vault's **Load Provider Preset** selector includes OpenCode Zen,
+OpenRouter, Groq, Cerebras, Google AI Studio, NVIDIA NIM, Ollama, LM Studio /
+Jan, and optional DeepSeek and Tinfoil endpoints. Provider presets link to
+their setup pages; selecting any preset requests its available model IDs.
+Local Ollama and LM Studio / Jan presets use a placeholder `local` key and
+require the local model server to be running with browser access enabled.
+
 ## Temporal memory
 
 Roleplay can extract entities and time-bounded facts after a turn using the

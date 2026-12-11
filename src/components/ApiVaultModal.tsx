@@ -1,49 +1,10 @@
-import { useState } from 'react';
-import { Check, FlaskConical, Pencil, Plus, Save, Search, Trash2, X } from 'lucide-react';
+import { useRef, useState } from 'react';
+import { Check, ExternalLink, FlaskConical, Pencil, Plus, Save, Search, Trash2, X } from 'lucide-react';
 import { apiPool, DEFAULT_MAX_TOKENS } from '../core/apiPool';
+import { PROVIDER_PRESETS } from '../modules/vault/providerPresets';
 import type { ApiEndpoint, ApiRole } from '../types';
 
 const roles: ApiRole[] = ['creative', 'fast_utility', 'architect', 'worker'];
-
-const presets: Array<Pick<ApiEndpoint, 'name' | 'baseUrl' | 'model' | 'roles'>> = [
-  { name: 'Groq', baseUrl: 'https://api.groq.com/openai/v1', model: 'llama-3.3-70b-versatile', roles: ['creative', 'fast_utility'] },
-  { name: 'Cerebras', baseUrl: 'https://api.cerebras.ai/v1', model: 'llama-3.3-70b', roles: ['creative', 'fast_utility'] },
-  { name: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', model: 'openai/gpt-4o-mini', roles: ['creative', 'fast_utility', 'architect', 'worker'] },
-  { name: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat', roles: ['creative', 'architect', 'worker'] },
-  { name: 'Tinfoil TEE', baseUrl: 'https://inference.tinfoil.sh/v1', model: 'llama3-3-70b', roles: ['creative', 'fast_utility'] },
-  { name: 'Ollama (local)', baseUrl: 'http://localhost:11434/v1', model: 'llama3.2', roles: ['creative', 'fast_utility', 'architect', 'worker'] },
-];
-
-const quickPresets = [
-  {
-    name: 'OpenCode Zen (Free Cloud)',
-    baseUrl: 'https://opencode.ai/zen/v1',
-    model: '',
-    roles: ['creative', 'fast_utility', 'architect', 'worker'] as ApiRole[],
-    fetchModels: true,
-  },
-  {
-    name: 'OpenRouter (Free Router)',
-    baseUrl: 'https://openrouter.ai/api/v1',
-    model: 'openrouter/free',
-    roles: ['creative', 'fast_utility', 'architect', 'worker'] as ApiRole[],
-    fetchModels: false,
-  },
-  {
-    name: 'Groq (Free Fast Tier)',
-    baseUrl: 'https://api.groq.com/openai/v1',
-    model: 'llama-3.3-70b-versatile',
-    roles: ['creative', 'fast_utility'] as ApiRole[],
-    fetchModels: false,
-  },
-  {
-    name: 'Local Ollama',
-    baseUrl: 'http://localhost:11434/v1',
-    model: '',
-    roles: ['creative', 'fast_utility', 'architect', 'worker'] as ApiRole[],
-    fetchModels: false,
-  },
-] as const;
 
 const emptyDraft = (): ApiEndpoint => ({
   id: '',
@@ -75,6 +36,8 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
   const [availableModels, setAvailableModels] = useState<string[]>([]);
   const [modelSearch, setModelSearch] = useState('');
   const [fetchingModels, setFetchingModels] = useState(false);
+  const [selectedPresetId, setSelectedPresetId] = useState('');
+  const modelFetchId = useRef(0);
 
   if (!isOpen) return null;
 
@@ -82,15 +45,10 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
     setDraft((current) => ({ ...current, [field]: value }));
   }
 
-  function usePreset(preset: (typeof presets)[number]) {
-    setDraft((current) => ({ ...current, ...preset }));
-    setNotice(`${preset.name} preset loaded. Add your own API key to use it.`);
-    setError('');
-  }
-
-  function useQuickPreset(name: string) {
-    if (!name) return;
-    const preset = quickPresets.find((item) => item.name === name);
+  function useQuickPreset(id: string) {
+    setSelectedPresetId(id);
+    if (!id) return;
+    const preset = PROVIDER_PRESETS.find((item) => item.id === id);
     if (!preset) return;
     setDraft((current) => ({
       ...current,
@@ -98,12 +56,13 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
       baseUrl: preset.baseUrl,
       model: preset.model,
       roles: [...preset.roles],
+      apiKey: preset.apiKey,
     }));
     setAvailableModels([]);
     setModelSearch('');
-    setNotice(`${preset.name} preset loaded.${preset.fetchModels ? ' Fetching available models…' : ''}`);
+    setNotice(`${preset.name} preset loaded. Fetching available models…`);
     setError('');
-    if (preset.fetchModels) void fetchModelsFor(preset.baseUrl, draft.apiKey);
+    void fetchModelsFor(preset.baseUrl, preset.apiKey);
   }
 
   function toggleRole(role: ApiRole) {
@@ -123,6 +82,7 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
       roles: [...endpoint.roles],
     });
     setEditingId(endpoint.id);
+    setSelectedPresetId('');
     setAvailableModels([]);
     setModelSearch('');
     setNotice('');
@@ -194,6 +154,7 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
     if (!await saveEndpoints(next)) return;
     setDraft(emptyDraft());
     setEditingId(null);
+    setSelectedPresetId('');
   }
 
   async function testEndpoint(endpoint: ApiEndpoint) {
@@ -211,25 +172,30 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
   }
 
   async function fetchModelsFor(baseUrl: string, apiKey: string) {
+    const fetchId = ++modelFetchId.current;
     setFetchingModels(true);
     setError('');
     setNotice('');
     try {
       const models = await apiPool.fetchModels({ baseUrl, apiKey });
+      if (fetchId !== modelFetchId.current) return;
       setAvailableModels(models);
       setModelSearch('');
       setNotice(`Loaded ${models.length} model IDs. Search and choose a model below.`);
     } catch (modelError) {
+      if (fetchId !== modelFetchId.current) return;
       setAvailableModels([]);
       setError(modelError instanceof Error ? modelError.message : 'Unable to load model IDs.');
     } finally {
-      setFetchingModels(false);
+      if (fetchId === modelFetchId.current) setFetchingModels(false);
     }
   }
 
   function fetchModels() {
     return fetchModelsFor(draft.baseUrl, draft.apiKey);
   }
+
+  const selectedPreset = PROVIDER_PRESETS.find((preset) => preset.id === selectedPresetId);
 
   return (
     <div className="fixed inset-0 z-40 overflow-y-auto bg-black/75 p-4 backdrop-blur-sm" role="dialog" aria-modal="true" aria-labelledby="api-vault-title">
@@ -246,27 +212,22 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
         </header>
         <div className="grid gap-6 p-6 lg:grid-cols-[1fr_0.9fr]">
           <div className="space-y-5">
-            <div>
-              <h3 className="text-sm font-semibold text-slate-200">Provider presets</h3>
-              <div className="mt-3 flex flex-wrap gap-2">
-                {presets.map((preset) => (
-                  <button key={preset.name} type="button" onClick={() => usePreset(preset)} className="rounded-lg border border-line px-3 py-2 text-xs text-slate-300 transition hover:border-accent/60 hover:text-white">
-                    {preset.name}
-                  </button>
-                ))}
-              </div>
-            </div>
             <form onSubmit={(event) => void saveDraft(event)} className="space-y-3 rounded-xl border border-line bg-ink/60 p-4">
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-semibold text-white">{editingId ? 'Edit endpoint' : 'Add endpoint'}</h3>
                 {editingId && <button type="button" onClick={() => { setDraft(emptyDraft()); setEditingId(null); }} className="text-xs text-slate-400 hover:text-white">Cancel edit</button>}
               </div>
-              {!editingId && <label className="block text-xs text-slate-400">Quick Preset
-                <select value="" onChange={(event) => useQuickPreset(event.target.value)} className="mt-1 w-full rounded-lg border border-line bg-panel px-3 py-2 text-sm text-white">
-                  <option value="">Choose a provider preset…</option>
-                  {quickPresets.map((preset) => <option key={preset.name} value={preset.name}>{preset.name}</option>)}
+              {!editingId && <label className="block text-xs text-slate-400">Load Provider Preset
+                <select value={selectedPresetId} onChange={(event) => useQuickPreset(event.target.value)} className="mt-1 w-full rounded-lg border border-line bg-panel px-3 py-2 text-sm text-white">
+                  <option value="">Choose a provider…</option>
+                  {PROVIDER_PRESETS.map((preset) => <option key={preset.id} value={preset.id}>{preset.name}</option>)}
                 </select>
               </label>}
+              {!editingId && selectedPreset && (
+                <a href={selectedPreset.signupUrl} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-[11px] text-accent hover:text-violet-200">
+                  Sign up / provider docs <ExternalLink size={12} />
+                </a>
+              )}
               <div className="grid gap-3 sm:grid-cols-2">
                 <label className="text-xs text-slate-400">Display name
                   <input value={draft.name} onChange={(event) => setField('name', event.target.value)} className="mt-1 w-full rounded-lg border border-line bg-panel px-3 py-2 text-sm text-white" placeholder="My provider" />
@@ -296,7 +257,10 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
                 <input value={draft.baseUrl} onChange={(event) => setField('baseUrl', event.target.value)} className="mt-1 w-full rounded-lg border border-line bg-panel px-3 py-2 text-sm text-white" placeholder="https://api.example.com/v1" />
               </label>
               <label className="block text-xs text-slate-400">API key <span className="text-slate-600">(leave blank for local providers)</span>
-                <input type="password" autoComplete="new-password" value={draft.apiKey} onChange={(event) => setField('apiKey', event.target.value)} className="mt-1 w-full rounded-lg border border-line bg-panel px-3 py-2 text-sm text-white" placeholder="Stored encrypted in this browser" />
+                <input type="password" autoComplete="new-password" value={draft.apiKey} onChange={(event) => setField('apiKey', event.target.value)} onPaste={(event) => {
+                  const pastedKey = event.clipboardData.getData('text').trim();
+                  if (pastedKey) void fetchModelsFor(draft.baseUrl, pastedKey);
+                }} className="mt-1 w-full rounded-lg border border-line bg-panel px-3 py-2 text-sm text-white" placeholder={selectedPreset?.local ? 'local (dummy key for local servers)' : 'Stored encrypted in this browser'} />
               </label>
               <div className="grid gap-3 sm:grid-cols-2">
                 <label className="text-xs text-slate-400">Maximum output tokens

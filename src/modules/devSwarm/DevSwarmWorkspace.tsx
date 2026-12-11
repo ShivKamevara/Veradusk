@@ -277,7 +277,6 @@ export function DevSwarmWorkspace({ developerPreferences = '' }: DevSwarmWorkspa
         setOpenCodeError('Connected to OpenCode, but it reported no available models.');
       }
     } catch (connectError) {
-      setOpenCodeEnabled(false);
       setOpenCodeConnection(null);
       setOpenCodeError(connectError instanceof Error ? connectError.message : 'Unable to connect to local OpenCode.');
     } finally {
@@ -470,7 +469,7 @@ export function DevSwarmWorkspace({ developerPreferences = '' }: DevSwarmWorkspa
                 className="accent-violet-400"
               />
               <PlugZap className="h-4 w-4 text-accent" />
-              Connect Local OpenCode (<code>localhost:4096</code>)
+              Local OpenCode Server (<code>127.0.0.1:4096</code>)
             </label>
             {openCodeConnecting && <span className="text-xs text-slate-500">Checking local server…</span>}
             {openCodeConnection?.connected && (
@@ -488,6 +487,11 @@ export function DevSwarmWorkspace({ developerPreferences = '' }: DevSwarmWorkspa
               <button type="button" onClick={() => void copyText(OPENCODE_START_COMMAND)} className="inline-flex items-center gap-1.5 rounded-lg border border-line px-3 py-2 text-xs text-slate-300 hover:bg-white/5">
                 <Copy className="h-3.5 w-3.5" />Copy command
               </button>
+              {!openCodeConnection?.connected && !openCodeConnecting && (
+                <button type="button" onClick={() => void toggleOpenCode(true)} className="rounded-lg border border-line px-3 py-2 text-xs text-slate-300 hover:border-accent/40 hover:text-white">
+                  Retry connection
+                </button>
+              )}
               {openCodeConnection?.connected && openCodeConnection.models.length > 0 && (
                 <>
                   <select value={openCodeModelId} onChange={(event) => setOpenCodeModelId(event.target.value)} className="max-w-72 rounded-lg border border-line bg-ink px-3 py-2 text-xs text-slate-200">
