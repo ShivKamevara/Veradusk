@@ -72,6 +72,13 @@ history and imported file context are encrypted in the local vault. Selected
 endpoints receive the prompt and context, so review them before starting a
 multi-provider run.
 
+For direct local OpenCode dispatch, enable **Connect Local OpenCode** in Dev
+Swarm and run the displayed `opencode serve --port 4096 --cors "*"` command.
+This sends requests to `127.0.0.1` from the browser and reads the CLI's
+configured models. The wildcard CORS option permits websites to contact that
+local server while it is running; use it only on a trusted device and stop the
+server after use.
+
 MCP servers can be configured in **MCP servers**. The browser connects directly
 to HTTPS servers or localhost bridges; credentials and server settings are
 stored in the encrypted vault. Enabled tools are offered through compatible

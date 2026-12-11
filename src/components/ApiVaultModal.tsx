@@ -14,6 +14,37 @@ const presets: Array<Pick<ApiEndpoint, 'name' | 'baseUrl' | 'model' | 'roles'>> 
   { name: 'Ollama (local)', baseUrl: 'http://localhost:11434/v1', model: 'llama3.2', roles: ['creative', 'fast_utility', 'architect', 'worker'] },
 ];
 
+const quickPresets = [
+  {
+    name: 'OpenCode Zen (Free Cloud)',
+    baseUrl: 'https://opencode.ai/zen/v1',
+    model: '',
+    roles: ['creative', 'fast_utility', 'architect', 'worker'] as ApiRole[],
+    fetchModels: true,
+  },
+  {
+    name: 'OpenRouter (Free Router)',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    model: 'openrouter/free',
+    roles: ['creative', 'fast_utility', 'architect', 'worker'] as ApiRole[],
+    fetchModels: false,
+  },
+  {
+    name: 'Groq (Free Fast Tier)',
+    baseUrl: 'https://api.groq.com/openai/v1',
+    model: 'llama-3.3-70b-versatile',
+    roles: ['creative', 'fast_utility'] as ApiRole[],
+    fetchModels: false,
+  },
+  {
+    name: 'Local Ollama',
+    baseUrl: 'http://localhost:11434/v1',
+    model: '',
+    roles: ['creative', 'fast_utility', 'architect', 'worker'] as ApiRole[],
+    fetchModels: false,
+  },
+] as const;
+
 const emptyDraft = (): ApiEndpoint => ({
   id: '',
   name: '',
@@ -55,6 +86,24 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
     setDraft((current) => ({ ...current, ...preset }));
     setNotice(`${preset.name} preset loaded. Add your own API key to use it.`);
     setError('');
+  }
+
+  function useQuickPreset(name: string) {
+    if (!name) return;
+    const preset = quickPresets.find((item) => item.name === name);
+    if (!preset) return;
+    setDraft((current) => ({
+      ...current,
+      name: preset.name,
+      baseUrl: preset.baseUrl,
+      model: preset.model,
+      roles: [...preset.roles],
+    }));
+    setAvailableModels([]);
+    setModelSearch('');
+    setNotice(`${preset.name} preset loaded.${preset.fetchModels ? ' Fetching available models…' : ''}`);
+    setError('');
+    if (preset.fetchModels) void fetchModelsFor(preset.baseUrl, draft.apiKey);
   }
 
   function toggleRole(role: ApiRole) {
@@ -161,12 +210,12 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
     }
   }
 
-  async function fetchModels() {
+  async function fetchModelsFor(baseUrl: string, apiKey: string) {
     setFetchingModels(true);
     setError('');
     setNotice('');
     try {
-      const models = await apiPool.fetchModels({ baseUrl: draft.baseUrl, apiKey: draft.apiKey });
+      const models = await apiPool.fetchModels({ baseUrl, apiKey });
       setAvailableModels(models);
       setModelSearch('');
       setNotice(`Loaded ${models.length} model IDs. Search and choose a model below.`);
@@ -176,6 +225,10 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
     } finally {
       setFetchingModels(false);
     }
+  }
+
+  function fetchModels() {
+    return fetchModelsFor(draft.baseUrl, draft.apiKey);
   }
 
   return (
@@ -208,6 +261,12 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
                 <h3 className="text-sm font-semibold text-white">{editingId ? 'Edit endpoint' : 'Add endpoint'}</h3>
                 {editingId && <button type="button" onClick={() => { setDraft(emptyDraft()); setEditingId(null); }} className="text-xs text-slate-400 hover:text-white">Cancel edit</button>}
               </div>
+              {!editingId && <label className="block text-xs text-slate-400">Quick Preset
+                <select value="" onChange={(event) => useQuickPreset(event.target.value)} className="mt-1 w-full rounded-lg border border-line bg-panel px-3 py-2 text-sm text-white">
+                  <option value="">Choose a provider preset…</option>
+                  {quickPresets.map((preset) => <option key={preset.name} value={preset.name}>{preset.name}</option>)}
+                </select>
+              </label>}
               <div className="grid gap-3 sm:grid-cols-2">
                 <label className="text-xs text-slate-400">Display name
                   <input value={draft.name} onChange={(event) => setField('name', event.target.value)} className="mt-1 w-full rounded-lg border border-line bg-panel px-3 py-2 text-sm text-white" placeholder="My provider" />

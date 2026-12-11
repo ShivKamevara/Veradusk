@@ -11,6 +11,7 @@ import {
   PanelRightClose,
   PanelRightOpen,
   Play,
+  PlugZap,
   Square,
   Trash2,
   Users,
@@ -27,6 +28,11 @@ import {
   type PipelineStage,
   type SwarmFileContext,
 } from './swarmOrchestrator';
+import {
+  openCodeBridge,
+  OPENCODE_START_COMMAND,
+  type OpenCodeConnection,
+} from './opencodeBridge';
 
 export interface DevSwarmWorkspaceProps {
   developerPreferences?: string;
@@ -154,10 +160,18 @@ export function DevSwarmWorkspace({ developerPreferences = '' }: DevSwarmWorkspa
   const [snippetName, setSnippetName] = useState('');
   const [snippet, setSnippet] = useState('');
   const [historyLoaded, setHistoryLoaded] = useState(false);
+  const [openCodeEnabled, setOpenCodeEnabled] = useState(false);
+  const [openCodeConnecting, setOpenCodeConnecting] = useState(false);
+  const [openCodeConnection, setOpenCodeConnection] = useState<OpenCodeConnection | null>(null);
+  const [openCodeModelId, setOpenCodeModelId] = useState('');
+  const [openCodeReply, setOpenCodeReply] = useState('');
+  const [openCodeRunning, setOpenCodeRunning] = useState(false);
+  const [openCodeError, setOpenCodeError] = useState('');
   const [enabledEndpoints, setEnabledEndpoints] = useState<ApiEndpoint[]>(() =>
     apiPool.getEndpoints().filter((endpoint) => endpoint.enabled),
   );
   const controllerRef = useRef<AbortController | null>(null);
+  const openCodeControllerRef = useRef<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   function refreshEnabledEndpoints(): ApiEndpoint[] {
@@ -236,6 +250,76 @@ export function DevSwarmWorkspace({ developerPreferences = '' }: DevSwarmWorkspa
 
   function stop() {
     controllerRef.current?.abort();
+    openCodeControllerRef.current?.abort();
+  }
+
+  async function toggleOpenCode(enabled: boolean) {
+    setOpenCodeEnabled(enabled);
+    setOpenCodeError('');
+    setOpenCodeReply('');
+    if (!enabled) {
+      openCodeControllerRef.current?.abort();
+      setOpenCodeConnection(null);
+      setOpenCodeModelId('');
+      return;
+    }
+
+    setOpenCodeConnecting(true);
+    try {
+      const connection = await openCodeBridge.connect();
+      setOpenCodeConnection(connection);
+      setOpenCodeModelId((current) =>
+        connection.models.some((model) => model.id === current)
+          ? current
+          : connection.models[0]?.id ?? '',
+      );
+      if (connection.models.length === 0) {
+        setOpenCodeError('Connected to OpenCode, but it reported no available models.');
+      }
+    } catch (connectError) {
+      setOpenCodeEnabled(false);
+      setOpenCodeConnection(null);
+      setOpenCodeError(connectError instanceof Error ? connectError.message : 'Unable to connect to local OpenCode.');
+    } finally {
+      setOpenCodeConnecting(false);
+    }
+  }
+
+  async function dispatchToOpenCode() {
+    if (!openCodeConnection?.connected || openCodeRunning) return;
+    if (!prompt.trim()) {
+      setOpenCodeError('Enter a task before dispatching to OpenCode.');
+      return;
+    }
+    const model = openCodeConnection.models.find((item) => item.id === openCodeModelId);
+    if (!model) {
+      setOpenCodeError('Select an available local OpenCode model.');
+      return;
+    }
+    const context = files.map((file) =>
+      `### ${file.name}${file.language ? ` (${file.language})` : ''}\n\`\`\`${file.language ?? ''}\n${file.content}\n\`\`\``,
+    ).join('\n\n');
+    const localPrompt = [
+      developerPreferences ? `Developer preferences:\n${developerPreferences}` : '',
+      prompt.trim(),
+      context ? `## File context\n${context}` : '',
+    ].filter(Boolean).join('\n\n');
+    const controller = new AbortController();
+    openCodeControllerRef.current = controller;
+    setOpenCodeRunning(true);
+    setOpenCodeError('');
+    setOpenCodeReply('');
+    try {
+      const response = await openCodeBridge.dispatch(localPrompt, model, controller.signal);
+      setOpenCodeReply(response);
+    } catch (dispatchError) {
+      if (!controller.signal.aborted) {
+        setOpenCodeError(dispatchError instanceof Error ? dispatchError.message : 'OpenCode request failed.');
+      }
+    } finally {
+      if (openCodeControllerRef.current === controller) openCodeControllerRef.current = null;
+      setOpenCodeRunning(false);
+    }
   }
 
   async function run() {
@@ -374,6 +458,61 @@ export function DevSwarmWorkspace({ developerPreferences = '' }: DevSwarmWorkspa
             </button>
           </div>
         </header>
+
+        <section className="border-b border-line bg-panel/40 px-4 py-3 sm:px-5">
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-200">
+              <input
+                type="checkbox"
+                checked={openCodeEnabled}
+                disabled={openCodeConnecting}
+                onChange={(event) => void toggleOpenCode(event.target.checked)}
+                className="accent-violet-400"
+              />
+              <PlugZap className="h-4 w-4 text-accent" />
+              Connect Local OpenCode (<code>localhost:4096</code>)
+            </label>
+            {openCodeConnecting && <span className="text-xs text-slate-500">Checking local server…</span>}
+            {openCodeConnection?.connected && (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/20 bg-emerald-400/10 px-2.5 py-1 text-[10px] font-medium text-emerald-300">
+                <span className="h-1.5 w-1.5 rounded-full bg-emerald-300" />Connected
+                {openCodeConnection.version ? ` · v${openCodeConnection.version}` : ''}
+              </span>
+            )}
+          </div>
+          {openCodeEnabled && (
+            <div className="mt-3 flex flex-wrap items-center gap-2">
+              <code className="min-w-0 flex-1 select-all overflow-x-auto rounded-lg border border-line bg-ink px-3 py-2 text-[11px] text-slate-300">
+                {OPENCODE_START_COMMAND}
+              </code>
+              <button type="button" onClick={() => void copyText(OPENCODE_START_COMMAND)} className="inline-flex items-center gap-1.5 rounded-lg border border-line px-3 py-2 text-xs text-slate-300 hover:bg-white/5">
+                <Copy className="h-3.5 w-3.5" />Copy command
+              </button>
+              {openCodeConnection?.connected && openCodeConnection.models.length > 0 && (
+                <>
+                  <select value={openCodeModelId} onChange={(event) => setOpenCodeModelId(event.target.value)} className="max-w-72 rounded-lg border border-line bg-ink px-3 py-2 text-xs text-slate-200">
+                    {openCodeConnection.models.map((model) => <option key={model.id} value={model.id}>{model.name}</option>)}
+                  </select>
+                  <button type="button" disabled={openCodeRunning || !prompt.trim()} onClick={() => void dispatchToOpenCode()} className="inline-flex items-center gap-1.5 rounded-lg bg-accent px-3 py-2 text-xs font-semibold text-ink disabled:opacity-40">
+                    {openCodeRunning ? <LoaderCircle className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
+                    {openCodeRunning ? 'Sending locally…' : 'Send to OpenCode'}
+                  </button>
+                </>
+              )}
+            </div>
+          )}
+          {openCodeEnabled && <p className="mt-2 text-[10px] leading-4 text-amber-300/80">The wildcard CORS command allows websites to contact your local OpenCode server while it is running. Use it only on a trusted device and close the server when finished.</p>}
+          {openCodeError && <p role="alert" className="mt-2 text-xs text-rose-300">{openCodeError}</p>}
+          {openCodeReply && (
+            <article className="mt-3 max-h-80 overflow-y-auto rounded-xl border border-emerald-400/20 bg-emerald-400/[0.03] p-3">
+              <header className="mb-2 flex items-center justify-between gap-2 text-xs font-semibold text-emerald-200">
+                <span>Local OpenCode response</span>
+                <button type="button" onClick={() => void copyText(openCodeReply)} className="text-slate-400 hover:text-white">Copy</button>
+              </header>
+              <pre className="whitespace-pre-wrap break-words text-xs leading-5 text-slate-300">{openCodeReply}</pre>
+            </article>
+          )}
+        </section>
 
         <section className="border-b border-line p-3 sm:p-4">
           <div className="mb-3 flex flex-wrap gap-2">

@@ -15,3 +15,11 @@ export type {
   SwarmFileContext,
   SwarmStatus,
 } from './swarmOrchestrator';
+export {
+  OpenCodeBridge,
+  openCodeBridge,
+  OPENCODE_BASE_URL,
+  OPENCODE_START_COMMAND,
+  type OpenCodeConnection,
+  type OpenCodeModel,
+} from './opencodeBridge';
