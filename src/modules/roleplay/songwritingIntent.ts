@@ -1,4 +1,4 @@
-const songTerms = '(?:songs?|lyrics?|verses?|ballads?|lullab(?:y|ies)|chants?|choruses)';
+const songTerms = '(?:songs?|lyrics?|verses?|ballads?|poems?|lullab(?:y|ies)|chants?|choruses)';
 const directSongRequest = new RegExp(`\\b(?:write|compose|create|make|craft|draft)\\b.{0,60}\\b${songTerms}\\b`, 'i');
 const desireSongRequest = new RegExp(`\\b(?:i want|i would like|i\\x27d like|we want|we would like|we\\x27d like)\\b.{0,45}\\b${songTerms}\\b`, 'i');
 const reversedSongRequest = new RegExp(`\\b${songTerms}\\b.{0,45}\\b(?:for me|for us|to sing|write|compose|create|make)\\b`, 'i');

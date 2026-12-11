@@ -165,6 +165,7 @@ export async function generateCharacterCard(
         'Use this exact JSON shape and field types; personality and the text fields must be strings, never objects:',
         '{"spec":"chara_card_v2","spec_version":"2.0","data":{"name":"string","description":"string","personality":"string (NOT an object)","backstory":"string","scenario":"string","first_mes":"string","alternate_greetings":[],"mes_example":"string","creator_notes":"string","tags":[],"character_book":{"entries":[{"keys":["keyword1","keyword2"],"content":"string","enabled":true,"insertion_order":0,"case_sensitive":false}]},"extensions":{}}}',
         'Make all facts mutually consistent. Give each trait an observable behavioral expression. Do not invent user identity or claim hidden knowledge. Keep prose specific and concise; no generic filler.',
+        'If the character concept describes a mute, non-speaking, feral, non-verbal, or self-control-impaired character, never write spoken dialogue or quoted words for them in first_mes or examples. Express them only through physical actions, body language, expressions, and non-verbal sounds.',
         'Lorebook entries must have keys, content, enabled, insertion_order, and case_sensitive.',
       ].join('\n'),
     },

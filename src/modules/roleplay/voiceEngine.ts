@@ -160,6 +160,22 @@ export class VoiceEngine {
       : [];
   }
 
+  loadBrowserVoices(timeoutMs = 1500): Promise<SpeechSynthesisVoice[]> {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return Promise.resolve([]);
+    const synthesis = window.speechSynthesis;
+    const voices = synthesis.getVoices();
+    if (voices.length > 0) return Promise.resolve(voices);
+    return new Promise((resolve) => {
+      const finish = () => {
+        window.clearTimeout(timer);
+        synthesis.removeEventListener('voiceschanged', finish);
+        resolve(synthesis.getVoices());
+      };
+      const timer = window.setTimeout(finish, timeoutMs);
+      synthesis.addEventListener('voiceschanged', finish, { once: true });
+    });
+  }
+
   private async speakBrowserChunk(
     chunk: SpeechChunk,
     voice: CharacterVoice,

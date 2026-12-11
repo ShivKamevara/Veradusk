@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
-import { FileImage, FileJson, Plus, Save, Sparkles, Trash2, Upload, WandSparkles, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { FileImage, FileJson, Plus, Save, Sparkles, Trash2, Upload, Volume2, WandSparkles, X } from 'lucide-react';
 import type { CharacterBookEntry, CharacterCardV2, VoiceProfile } from '../../types';
 import { voiceEngine } from '../roleplay/voiceEngine';
 import {
@@ -36,6 +36,7 @@ interface CharacterStudioModalProps {
   character: CharacterCardV2;
   onClose: () => void;
   onSave: (character: CharacterCardV2, relatedCharacters?: CharacterCardV2[]) => Promise<void>;
+  onDelete: (character: CharacterCardV2) => Promise<void>;
 }
 
 function download(blob: Blob, filename: string) {
@@ -85,7 +86,7 @@ function getCharacterVoice(card: CharacterCardV2): VoiceProfile {
   };
 }
 
-export function CharacterStudioModal({ isOpen, character, onClose, onSave }: CharacterStudioModalProps) {
+export function CharacterStudioModal({ isOpen, character, onClose, onSave, onDelete }: CharacterStudioModalProps) {
   const [card, setCard] = useState(character);
   const [tab, setTab] = useState<StudioTab>('manual');
   const [concept, setConcept] = useState('');
@@ -96,6 +97,8 @@ export function CharacterStudioModal({ isOpen, character, onClose, onSave }: Cha
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const saveLock = useRef(false);
   const [availableVoices, setAvailableVoices] = useState<SpeechSynthesisVoice[]>([]);
 
   useEffect(() => {
@@ -114,9 +117,46 @@ export function CharacterStudioModal({ isOpen, character, onClose, onSave }: Cha
     if (!isOpen || typeof window === 'undefined' || !('speechSynthesis' in window)) return;
     const refreshVoices = () => setAvailableVoices(voiceEngine.getBrowserVoices());
     refreshVoices();
+    void voiceEngine.loadBrowserVoices().then(setAvailableVoices);
     window.speechSynthesis.addEventListener('voiceschanged', refreshVoices);
     return () => window.speechSynthesis.removeEventListener('voiceschanged', refreshVoices);
   }, [isOpen]);
+
+  useEffect(() => {
+    const savedVoice = card.data.extensions.voice;
+    if (
+      !isOpen ||
+      availableVoices.length === 0 ||
+      getCharacterVoice(card).voiceURI ||
+      (typeof savedVoice === 'object' && savedVoice !== null && !Array.isArray(savedVoice) && 'voiceURI' in savedVoice)
+    ) return;
+    const profileText = `${card.data.name} ${card.data.description} ${card.data.personality} ${card.data.backstory ?? ''}`;
+    const female = /\b(?:she|her|hers|woman|girl|lady|female|feminine)\b/i.test(profileText);
+    const male = /\b(?:he|him|his|man|boy|gentleman|male|masculine)\b/i.test(profileText);
+    const names = female
+      ? /\b(?:zira|aria|jenny|samantha|google uk english female)\b/i
+      : male
+        ? /\b(?:david|guy|ryan|alex|google uk english male)\b/i
+        : null;
+    const preferred = names ? availableVoices.find((voice) => names.test(voice.name)) : undefined;
+    const gendered = female
+      ? availableVoices.find((candidate) => /\b(?:female|woman|girl)\b/i.test(candidate.name))
+      : male
+        ? availableVoices.find((candidate) => /\b(?:male|man)\b/i.test(candidate.name))
+        : undefined;
+    const voice = preferred ?? gendered ?? availableVoices.find((candidate) => candidate.lang.toLowerCase().startsWith('en')) ?? availableVoices[0];
+    if (!voice) return;
+    setCard((current) => ({
+      ...current,
+      data: {
+        ...current.data,
+        extensions: {
+          ...current.data.extensions,
+          voice: { ...getCharacterVoice(current), voiceURI: voice.voiceURI, voiceName: voice.name },
+        },
+      },
+    }));
+  }, [availableVoices, card, isOpen]);
 
   const filteredStarters = useMemo(() => starters, []);
 
@@ -189,6 +229,9 @@ export function CharacterStudioModal({ isOpen, character, onClose, onSave }: Cha
   }
 
   async function saveCard() {
+    if (saveLock.current) return;
+    saveLock.current = true;
+    setIsSaving(true);
     setBusy(true);
     setError('');
     try {
@@ -197,7 +240,36 @@ export function CharacterStudioModal({ isOpen, character, onClose, onSave }: Cha
     } catch (saveError) {
       setError(saveError instanceof Error ? saveError.message : 'Unable to save character card.');
     } finally {
+      saveLock.current = false;
+      setIsSaving(false);
       setBusy(false);
+    }
+  }
+
+  async function deleteCard() {
+    if (busy || typeof character.data.extensions.localId !== 'string') return;
+    if (!window.confirm(`Delete "${character.data.name}" from your local character library?`)) return;
+    setBusy(true);
+    setError('');
+    try {
+      await onDelete(character);
+      onClose();
+    } catch (deleteError) {
+      setError(deleteError instanceof Error ? deleteError.message : 'Unable to delete character.');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function previewCharacterVoice() {
+    const voice = getCharacterVoice(card);
+    try {
+      if (!('speechSynthesis' in window)) throw new Error('Browser speech synthesis is unavailable.');
+      window.speechSynthesis.cancel();
+      await voiceEngine.speak('Hello. I am ready to begin our scene.', 'browser', voice);
+      setError('');
+    } catch (previewError) {
+      setError(previewError instanceof Error ? previewError.message : 'Unable to preview this voice.');
     }
   }
 
@@ -290,7 +362,10 @@ export function CharacterStudioModal({ isOpen, character, onClose, onSave }: Cha
             <p className="text-xs font-semibold uppercase tracking-[0.18em] text-accent">Character Card V2</p>
             <h2 id="character-studio-title" className="mt-1 text-xl font-semibold text-white">Character Studio</h2>
           </div>
-          <button type="button" onClick={onClose} className="rounded-lg p-2 text-slate-400 hover:bg-white/5 hover:text-white" aria-label="Close Character Studio"><X size={20} /></button>
+          <div className="flex items-center gap-2">
+            {typeof character.data.extensions.localId === 'string' && <button type="button" disabled={busy} onClick={() => void deleteCard()} className="inline-flex items-center gap-1.5 rounded-lg border border-rose-400/20 px-3 py-2 text-xs text-rose-200 hover:bg-rose-400/5 disabled:opacity-40"><Trash2 size={13} />Delete Character</button>}
+            <button type="button" onClick={onClose} className="rounded-lg p-2 text-slate-400 hover:bg-white/5 hover:text-white" aria-label="Close Character Studio"><X size={20} /></button>
+          </div>
         </header>
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-5 py-3 sm:px-7">
           <div className="flex gap-2">
@@ -383,6 +458,7 @@ export function CharacterStudioModal({ isOpen, character, onClose, onSave }: Cha
                     <input type="range" min="0.7" max="1.3" step="0.05" value={characterVoice.rate} onChange={(event) => updateCharacterVoice({ rate: Number(event.target.value) })} className="mt-2 w-full accent-violet-400" />
                   </label>
                 </div>
+                <button type="button" onClick={() => void previewCharacterVoice()} className="mt-3 inline-flex items-center gap-1.5 rounded-lg border border-line px-3 py-2 text-xs text-slate-300 hover:text-white"><Volume2 size={13} />Preview Voice</button>
               </section>
 
               <section className="rounded-xl border border-line bg-ink/40 p-4">
@@ -436,7 +512,7 @@ export function CharacterStudioModal({ isOpen, character, onClose, onSave }: Cha
               </section>
               <div className="flex items-center justify-between gap-3 border-t border-line pt-4">
                 <p aria-live="polite" className="text-xs text-mint">{notice}</p>
-                <button type="button" disabled={busy || !card.data.name.trim()} onClick={() => void saveCard()} className="inline-flex shrink-0 items-center gap-2 rounded-lg bg-accent px-4 py-2.5 text-sm font-semibold text-ink disabled:opacity-40"><Save size={15} />Save character</button>
+                <button type="button" disabled={busy || isSaving || !card.data.name.trim()} onClick={() => void saveCard()} className="inline-flex shrink-0 items-center gap-2 rounded-lg bg-accent px-4 py-2.5 text-sm font-semibold text-ink disabled:opacity-40"><Save size={15} />{isSaving ? 'Saving…' : 'Save character'}</button>
               </div>
               {error && <p aria-live="polite" className="text-xs leading-5 text-rose-300">{error}</p>}
             </aside>
@@ -446,7 +522,7 @@ export function CharacterStudioModal({ isOpen, character, onClose, onSave }: Cha
           <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-line px-5 py-4 sm:px-7">
             <p aria-live="polite" className="text-xs text-mint">{notice}</p>
             <p aria-live="polite" className="text-xs text-rose-300">{error}</p>
-            <button type="button" disabled={busy || !card.data.name.trim()} onClick={() => void saveCard()} className="inline-flex items-center gap-2 rounded-lg bg-accent px-4 py-2.5 text-sm font-semibold text-ink disabled:opacity-40"><Save size={15} />Save character</button>
+            <button type="button" disabled={busy || isSaving || !card.data.name.trim()} onClick={() => void saveCard()} className="inline-flex items-center gap-2 rounded-lg bg-accent px-4 py-2.5 text-sm font-semibold text-ink disabled:opacity-40"><Save size={15} />{isSaving ? 'Saving…' : 'Save character'}</button>
           </footer>
         )}
       </section>

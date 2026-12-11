@@ -448,6 +448,12 @@ export function DevSwarmWorkspace({ developerPreferences = '', characters = [] }
     setTaskQueue((current) => current.map((ticket) => ticket.id === ticketId ? update(ticket) : ticket));
   }
 
+  function deleteTaskTicket(ticketId: string) {
+    if (taskQueue.some((ticket) => ticket.id === ticketId && ticket.status === 'running')) return;
+    setTaskQueue((current) => current.filter((ticket) => ticket.id !== ticketId));
+    if (lastTaskTicketId === ticketId) setLastTaskTicketId(null);
+  }
+
   function addTaskToQueue() {
     const task = prompt.trim();
     if (!task || task.startsWith('/')) {
@@ -1111,7 +1117,10 @@ export function DevSwarmWorkspace({ developerPreferences = '', characters = [] }
                         <h4 className="break-words text-xs font-semibold text-white">{ticket.title}</h4>
                         <span className={`mt-1 inline-block rounded-full px-2 py-0.5 text-[10px] ${ticket.status === 'done' ? 'bg-mint/10 text-mint' : ticket.status === 'needs-review' ? 'bg-amber-300/10 text-amber-200' : ticket.status === 'running' ? 'bg-accent/10 text-violet-200' : 'bg-white/5 text-slate-400'}`}>{statusLabel}</span>
                       </div>
-                      <span className="shrink-0 text-[10px] text-slate-500">{ticket.mode === 'pipeline' ? templateName ?? 'Default pipeline' : 'Parallel fan-out'}</span>
+                      <div className="flex shrink-0 items-center gap-2">
+                        <span className="text-[10px] text-slate-500">{ticket.mode === 'pipeline' ? templateName ?? 'Default pipeline' : 'Parallel fan-out'}</span>
+                        <button type="button" disabled={ticket.status === 'running'} onClick={() => deleteTaskTicket(ticket.id)} title="Delete task" aria-label={`Delete task ${ticket.title}`} className="rounded p-1 text-slate-500 hover:bg-white/5 hover:text-rose-300 disabled:opacity-40"><Trash2 className="h-3.5 w-3.5" /></button>
+                      </div>
                     </div>
                     {ticket.parentGoalContext && <p className="mt-2 whitespace-pre-wrap text-[11px] leading-4 text-slate-400"><span className="text-slate-500">Parent goal: </span>{ticket.parentGoalContext}</p>}
                     <details className="mt-2">

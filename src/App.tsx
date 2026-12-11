@@ -238,6 +238,15 @@ export default function App() {
     setCharacters(next);
   }
 
+  async function deleteCharacter(character: CharacterCardV2) {
+    const characterId = character.data.extensions.localId;
+    if (typeof characterId !== 'string') throw new Error('This character has no local ID and cannot be safely deleted.');
+    const next = characters.filter((item) => item.data.extensions.localId !== characterId);
+    await cryptoVault.set('characters', next);
+    setCharacters(next);
+    if (memoryTarget?.characterId === characterId) setMemoryTarget(null);
+  }
+
   function openCharacterStudio(character: CharacterCardV2 = createCharacterCard()) {
     setStudioCharacter(character);
     setCharacterStudioOpen(true);
@@ -388,10 +397,13 @@ export default function App() {
             onOpenStudio={openCharacterStudio}
             onOpenMemory={(characterId, characterName) => setMemoryTarget({ characterId, characterName })}
             onSaveCharacter={(character) => saveCharacters(character)}
+            onDeleteCharacter={deleteCharacter}
           />
-        ) : mode === 'dev' ? (
+        ) : null}
+        <div className={mode === 'dev' ? 'min-h-0 flex-1' : 'hidden'}>
           <DevSwarmWorkspace developerPreferences={profile.developerPreferences} characters={characters} />
-        ) : (
+        </div>
+        {mode === 'sculpta' && (
           <Suspense fallback={<div className="grid min-h-0 flex-1 place-items-center text-sm text-slate-500">Loading 3D sculpting tools…</div>}>
             <SculptaStudio />
           </Suspense>
@@ -432,6 +444,7 @@ export default function App() {
         character={studioCharacter}
         onClose={() => setCharacterStudioOpen(false)}
         onSave={saveCharacters}
+        onDelete={deleteCharacter}
       />
       <McpManagerModal isOpen={mcpModalOpen} onClose={() => {
         setMcpModalOpen(false);

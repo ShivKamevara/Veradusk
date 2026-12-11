@@ -6,17 +6,17 @@ import type { EntityNode, ExtractionInput, FactEdge, TemporalGraph } from './typ
 
 export const extractionSchema = z.object({
   entities: z.array(z.object({
-    name: z.string().trim().min(1).max(500),
-    entityType: z.string().trim().max(100).default('other'),
-    aliases: z.array(z.string().trim().min(1).max(100)).max(30).default([]),
-    summary: z.string().trim().max(5_000).default(''),
+    name: z.coerce.string().trim().min(1).max(500),
+    entityType: z.coerce.string().trim().max(100).default('other'),
+    aliases: z.preprocess((value) => typeof value === 'string' ? [value] : value, z.array(z.coerce.string().trim().min(1).max(100)).max(30)).catch([]),
+    summary: z.coerce.string().trim().max(5_000).default(''),
   })).max(50).default([]),
   facts: z.array(z.object({
-    source: z.string().trim().min(1).max(500),
-    target: z.string().trim().min(1).max(500),
-    relation: z.string().trim().min(1).max(200),
-    fact: z.string().trim().min(1).max(5_000),
-    confidence: z.number().min(0).max(1).default(0.8),
+    source: z.coerce.string().trim().min(1).max(500),
+    target: z.coerce.string().trim().min(1).max(500),
+    relation: z.coerce.string().trim().min(1).max(200),
+    fact: z.coerce.string().trim().min(1).max(5_000),
+    confidence: z.coerce.number().min(0).max(1).catch(0.8),
   })).max(100).default([]),
 });
 

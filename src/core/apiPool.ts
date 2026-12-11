@@ -84,6 +84,28 @@ function endpointUrl(baseUrl: string, path: string): string {
   return `${baseUrl.trim().replace(/\/+$/, '')}/${path}`;
 }
 
+function endpointHostname(endpoint: ApiEndpoint): string {
+  try {
+    return new URL(endpoint.baseUrl).hostname.toLowerCase();
+  } catch {
+    return '';
+  }
+}
+
+function isLoopbackEndpoint(endpoint: ApiEndpoint): boolean {
+  const hostname = endpointHostname(endpoint);
+  return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1' || hostname === '[::1]' || hostname.endsWith('.localhost');
+}
+
+function isOllamaEndpoint(endpoint: ApiEndpoint): boolean {
+  try {
+    const url = new URL(endpoint.baseUrl);
+    return url.port === '11434' || url.hostname.toLowerCase().includes('ollama');
+  } catch {
+    return false;
+  }
+}
+
 function getErrorMessage(body: string, status: number): string {
   if (!body) return `Request failed with HTTP ${status}.`;
   try {
@@ -237,6 +259,13 @@ export class ApiPool {
             const metrics = this.metrics.get(endpoint.id) ?? EMPTY_METRICS();
             let responseStarted = false;
             try {
+              const configuredMaxTokens = Math.max(
+                1,
+                Math.min(128_000, Math.floor(options.maxTokens ?? endpoint.maxTokens ?? DEFAULT_MAX_TOKENS)),
+              );
+              const maxTokens = isLoopbackEndpoint(endpoint) || isOllamaEndpoint(endpoint)
+                ? Math.min(2048, configuredMaxTokens)
+                : configuredMaxTokens;
               const response = await fetch(endpointUrl(endpoint.baseUrl, 'chat/completions'), {
                 method: 'POST',
                 headers: {
@@ -247,11 +276,9 @@ export class ApiPool {
                   model: endpoint.model,
                   messages,
                   stream: true,
-                  max_tokens: Math.max(
-                    1,
-                    Math.min(128_000, Math.floor(options.maxTokens ?? endpoint.maxTokens ?? DEFAULT_MAX_TOKENS)),
-                  ),
+                  max_tokens: maxTokens,
                   ...(options.tools?.length ? { tools: options.tools, tool_choice: 'auto' } : {}),
+                  ...(isOllamaEndpoint(endpoint) ? { options: { num_ctx: 4096 } } : {}),
                 }),
                 signal,
               });
