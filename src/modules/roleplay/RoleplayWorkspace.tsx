@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { AudioLines, Brain, Mic, MicOff, Pencil, Plus, Radio, Send, Sparkles, Volume2, VolumeX, WandSparkles } from 'lucide-react';
+import { AudioLines, Brain, Copy, Mic, MicOff, Pencil, Plus, Radio, Send, Sparkles, Volume2, VolumeX, WandSparkles } from 'lucide-react';
 import { apiPool } from '../../core/apiPool';
 import { cryptoVault } from '../../core/cryptoVault';
 import { runSlashCommand } from '../../core/webCmd';
@@ -9,6 +9,7 @@ import { streamChatWithMcpTools } from '../mcp';
 import { buildNarratorBeatPrompt, DirectorEngine } from './directorEngine';
 import { type SpeechOptions, type VoiceMode, voiceEngine } from './voiceEngine';
 import type { HumanizerExpressiveness } from '../voice/speechHumanizer';
+import { detectSongwritingIntent, hasLyricStanzas } from './songwritingIntent';
 
 interface VoiceSettings {
   narrator: VoiceProfile;
@@ -72,7 +73,13 @@ function loreForTurn(characters: CharacterCardV2[], text: string): string {
   return [...matched.values()].join('\n');
 }
 
-function characterInstructions(character: CharacterCardV2, lore: string, memory: string, profile: LocalUserProfile): string {
+function characterInstructions(
+  character: CharacterCardV2,
+  lore: string,
+  memory: string,
+  profile: LocalUserProfile,
+  songwritingRequested: boolean,
+): string {
   return [
     `You are roleplaying ${character.data.name}. Stay within this character's point of view and do not speak for the user.`,
     `Description: ${character.data.description}`,
@@ -83,6 +90,9 @@ function characterInstructions(character: CharacterCardV2, lore: string, memory:
     profile.persona ? `The user's persona ({{user}}): ${profile.persona}` : '',
     lore ? `Relevant keyword lore (use only when applicable):\n${lore}` : '',
     memory ? `Relevant long-term memory (use only when applicable; active facts and episodes):\n${memory}` : '',
+    songwritingRequested
+      ? 'For this requested song, remain strictly in character and match the scene mood and your speaking voice. Favor natural meter, singable rhythm, concrete imagery, and genuine emotion over cliché rhymes or filler. Use short lines and clear stanzas, such as verse and chorus beats.'
+      : '',
     'Write your response directly in character without prefixing your own name or `[CharacterName]:` at the start of paragraphs.',
     'Write a natural in-character continuation. Do not repeat earlier dialogue. Do not invent facts that contradict the card.',
   ].filter(Boolean).join('\n\n');
@@ -262,6 +272,7 @@ export function RoleplayWorkspace({ characters, profile, onOpenStudio, onOpenMem
     prompt: string,
     current: ChatMessage[],
   ): Promise<ChatMessage[]> {
+    const songwritingRequested = detectSongwritingIntent(prompt);
     const lore = loreForTurn(selectedCharacters, `${prompt}\n${current.slice(-8).map((message) => message.content).join('\n')}`);
     const memory = await getMemoryContext('roleplay', getCharacterId(character), `${prompt}\n${current.slice(-8).map((message) => message.content).join('\n')}`);
     const responseMessage: ChatMessage = {
@@ -276,7 +287,7 @@ export function RoleplayWorkspace({ characters, profile, onOpenStudio, onOpenMem
     let next = [...current, responseMessage];
     updateMessages(next);
     const input = [
-      { role: 'system' as const, content: characterInstructions(character, lore, memory.context, profile) },
+      { role: 'system' as const, content: characterInstructions(character, lore, memory.context, profile, songwritingRequested) },
       ...transcriptMessages(current.slice(-16)),
     ];
     const webCmdContext = {
@@ -603,6 +614,17 @@ export function RoleplayWorkspace({ characters, profile, onOpenStudio, onOpenMem
     }
   }
 
+  async function copyLyrics(message: ChatMessage) {
+    try {
+      if (!navigator.clipboard?.writeText) throw new Error('Clipboard access is unavailable in this browser context.');
+      await navigator.clipboard.writeText(message.content.trim());
+      setNotice('Lyrics copied to clipboard.');
+      setError('');
+    } catch (copyError) {
+      setError(copyError instanceof Error ? copyError.message : 'Unable to copy the lyrics.');
+    }
+  }
+
   async function previewDualVoice() {
     const selected = selectedCharacters[0];
     const characterVoice = selected
@@ -765,7 +787,10 @@ export function RoleplayWorkspace({ characters, profile, onOpenStudio, onOpenMem
                     )}
                     {message.role === 'assistant' && message.content && message.kind !== 'webcmd' && <div className="mt-2 flex gap-3 opacity-60 transition group-hover:opacity-100">
                       <button type="button" onClick={() => void speakMessage(message)} className="inline-flex items-center gap-1 text-[10px] text-slate-400 hover:text-white"><AudioLines size={12} />Speak</button>
-                      {message.kind === 'dialogue' && <button type="button" onClick={() => void promoteToExamples(message)} className="text-[10px] text-slate-400 hover:text-mint">Promote to examples</button>}
+                      {message.kind === 'dialogue' && <>
+                        <button type="button" onClick={() => void promoteToExamples(message)} className="text-[10px] text-slate-400 hover:text-mint">Promote to examples</button>
+                        {hasLyricStanzas(message.content) && <button type="button" onClick={() => void copyLyrics(message)} className="inline-flex items-center gap-1 text-[10px] text-slate-400 hover:text-white"><Copy size={11} />Copy Lyrics</button>}
+                      </>}
                     </div>}
                   </div>
                 </article>
