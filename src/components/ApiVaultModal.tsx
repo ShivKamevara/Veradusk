@@ -52,6 +52,7 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
   const [webLlmStatus, setWebLlmStatus] = useState(getWebLlmStatus);
   const [localScan, setLocalScan] = useState<LocalModelFitScan | null>(null);
   const [scanningLocal, setScanningLocal] = useState(false);
+  const [magnitudePort, setMagnitudePort] = useState('8080');
   const modelFetchId = useRef(0);
 
   useEffect(() => subscribeWebLlmStatus(setWebLlmStatus), []);
@@ -237,7 +238,11 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
     setError('');
     setNotice('');
     try {
-      setLocalScan(await scanLocalEngines());
+      const port = Number(magnitudePort);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) {
+        throw new Error('Magnitude port must be an integer from 1 to 65535.');
+      }
+      setLocalScan(await scanLocalEngines({ magnitudePort: port }));
     } catch (scanError) {
       setError(scanError instanceof Error ? scanError.message : 'Unable to scan local AI engines.');
     } finally {
@@ -332,6 +337,19 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
                   <Cpu size={14} />{scanningLocal ? 'Scanning local services…' : 'Auto-Detect Local AI'}
                 </button>
               </div>
+              <div className="mt-3 flex flex-wrap items-end justify-between gap-3 rounded-lg border border-line/70 bg-panel/40 p-3">
+                <div className="min-w-0">
+                  <p className="text-xs font-medium text-slate-200">Magnitude local server</p>
+                  <p className="mt-1 text-[10px] leading-4 text-slate-500">Checks the configured port plus 1234 and 8080. Install with <code className="font-mono text-slate-300">npm i -g @magnitudedev/cli</code>.</p>
+                  <a href="https://magnitude.dev" target="_blank" rel="noreferrer" className="mt-1 inline-flex items-center gap-1 text-[10px] text-accent hover:text-violet-200">Magnitude setup <ExternalLink size={10} /></a>
+                </div>
+                <div className="flex shrink-0 items-end gap-2">
+                  <label className="text-[10px] text-slate-500">Local port
+                    <input type="number" min={1} max={65535} value={magnitudePort} onChange={(event) => setMagnitudePort(event.target.value)} className="mt-1 block w-24 rounded-md border border-line bg-ink px-2 py-1.5 text-xs text-white" />
+                  </label>
+                  <button type="button" onClick={() => useQuickPreset('magnitude')} disabled={isSaving} className="rounded-md border border-accent/30 px-2.5 py-1.5 text-[10px] text-violet-200 hover:bg-accent/10 disabled:opacity-40">Add Magnitude preset</button>
+                </div>
+              </div>
               {localScan && (
                 <div className="mt-3 space-y-2">
                   {localScan.engines.map((engine) => (
@@ -352,6 +370,7 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
                       {engine.status === 'cors-blocked' && engine.id !== 'ollama' && (
                         <p className="mt-2 text-[10px] leading-4 text-amber-100/70">Check that the local service is running and permits requests from this browser origin.</p>
                       )}
+                      {engine.id === 'magnitude' && <p className="mt-2 text-[10px] leading-4 text-slate-500">Setup: <code className="font-mono text-slate-300">npm i -g @magnitudedev/cli</code> · <a href="https://magnitude.dev" target="_blank" rel="noreferrer" className="text-accent hover:text-violet-200">magnitude.dev</a></p>}
                       {engine.id === 'opencode' && engine.status === 'connected' && <p className="mt-2 text-[10px] text-slate-400">Use the Local OpenCode Server card in Dev Swarm to send prompts; it is not an OpenAI-compatible API endpoint.</p>}
                       {engine.models.map((model) => {
                         const exists = endpoints.some((endpoint) =>
@@ -370,6 +389,7 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
                               <div className="mt-1 flex flex-wrap gap-1.5 text-[9px]">
                                 <span className={`rounded border px-1.5 py-0.5 ${fitStyle}`}>{model.fit}</span>
                                 <span className="rounded bg-white/5 px-1.5 py-0.5 text-slate-400">{model.parametersBillions === null ? 'Size unknown' : `${model.parametersBillions}B params`}</span>
+                                {model.quantization && <span className="rounded border border-violet-300/20 bg-violet-300/5 px-1.5 py-0.5 text-violet-200">{model.quantization}</span>}
                                 <span className="rounded bg-white/5 px-1.5 py-0.5 text-slate-400">max {model.maxTokens.toLocaleString()} tokens</span>
                                 <span className="rounded bg-white/5 px-1.5 py-0.5 text-slate-400">{model.roles.map((role) => role === 'fast_utility' ? 'Fast Utility' : role === 'creative' ? 'Primary RP' : 'Dev Swarm').join(' · ')}</span>
                               </div>

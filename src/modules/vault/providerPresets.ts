@@ -105,6 +105,16 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
     apiKey: 'local',
   },
   {
+    id: 'magnitude',
+    name: 'Magnitude (Local Server)',
+    baseUrl: 'http://localhost:8080/v1',
+    model: '',
+    signupUrl: 'https://magnitude.dev',
+    roles: [...allRoles],
+    local: true,
+    apiKey: 'local',
+  },
+  {
     id: 'deepseek',
     name: 'DeepSeek',
     baseUrl: 'https://api.deepseek.com/v1',

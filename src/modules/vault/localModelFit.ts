@@ -1,8 +1,9 @@
 import type { ApiEndpoint, ApiRole } from '../../types';
 
-export type LocalEngineId = 'ollama' | 'lm-studio' | 'jan' | 'opencode' | 'freellmapi';
+export type LocalEngineId = 'ollama' | 'lm-studio' | 'jan' | 'opencode' | 'freellmapi' | 'magnitude';
 export type LocalEngineStatus = 'connected' | 'unavailable' | 'cors-blocked';
 export type ModelFitLabel = 'Optimal Fit' | 'Balanced' | 'Memory Heavy';
+export type ModelQuantization = '1.58-bit Ternary' | null;
 
 export interface HardwareProfile {
   cores: number | null;
@@ -17,6 +18,7 @@ export interface LocalModel {
   engineName: string;
   baseUrl: string;
   parametersBillions: number | null;
+  quantization: ModelQuantization;
   fit: ModelFitLabel;
   maxTokens: number;
   roles: ApiRole[];
@@ -54,6 +56,7 @@ const engineSpecs: Array<{
   { id: 'jan', name: 'Jan', baseUrl: 'http://127.0.0.1:1337/v1', openAiCompatible: true },
   { id: 'opencode', name: 'Local OpenCode', baseUrl: 'http://127.0.0.1:4096', openAiCompatible: false },
   { id: 'freellmapi', name: 'FreeLLMAPI', baseUrl: 'http://127.0.0.1:3001/v1', openAiCompatible: true },
+  { id: 'magnitude', name: 'Magnitude', baseUrl: 'http://127.0.0.1:8080/v1', openAiCompatible: true },
 ];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -96,6 +99,12 @@ export function estimateParameterBillions(modelName: string): number | null {
   return match ? Number(match[1]) : null;
 }
 
+export function detectModelQuantization(modelName: string): ModelQuantization {
+  return /(?:1[._]58|ternary|bitnet|tq[12]_0|-1-0-1)/i.test(modelName)
+    ? '1.58-bit Ternary'
+    : null;
+}
+
 export function getHardwareProfile(): HardwareProfile {
   const browserNavigator = navigator as Navigator & { deviceMemory?: number };
   let gpuRenderer = '';
@@ -122,11 +131,16 @@ export function getHardwareProfile(): HardwareProfile {
   };
 }
 
-export function scoreModelFit(parametersBillions: number | null, hardware: HardwareProfile): ModelFitLabel {
+export function scoreModelFit(
+  parametersBillions: number | null,
+  hardware: HardwareProfile,
+  quantization: ModelQuantization = null,
+): ModelFitLabel {
   if (parametersBillions === null) return 'Balanced';
   const cores = hardware.cores ?? 4;
   const memoryGb = hardware.deviceMemoryGb;
-  const estimatedWorkingSetGb = parametersBillions * 0.75;
+  const q4WorkingSetGb = parametersBillions * 0.75;
+  const estimatedWorkingSetGb = q4WorkingSetGb * (quantization === '1.58-bit Ternary' ? 0.42 : 1);
   if (memoryGb !== null) {
     if (estimatedWorkingSetGb + 1.5 <= memoryGb * 0.65 && cores >= 4) return 'Optimal Fit';
     if (estimatedWorkingSetGb + 1 <= memoryGb) return 'Balanced';
@@ -155,13 +169,15 @@ function toLocalModels(
 ): LocalModel[] {
   return names.map((id) => {
     const parametersBillions = estimateParameterBillions(id);
+    const quantization = detectModelQuantization(id);
     return {
       id,
       engineId: spec.id,
       engineName: spec.name,
       baseUrl: spec.baseUrl,
       parametersBillions,
-      fit: scoreModelFit(parametersBillions, hardware),
+      quantization,
+      fit: scoreModelFit(parametersBillions, hardware, quantization),
       maxTokens: recommendedMaxTokens(parametersBillions),
       roles: recommendedRoles(parametersBillions),
       openAiCompatible: spec.openAiCompatible,
@@ -249,7 +265,52 @@ async function scanOpenCode(): Promise<LocalEngineScan> {
   }
 }
 
-export async function scanLocalEngines(): Promise<LocalModelFitScan> {
+async function scanMagnitude(hardware: HardwareProfile, configuredPort?: number): Promise<LocalEngineScan> {
+  const spec = engineSpecs[5];
+  const validConfiguredPort = configuredPort !== undefined
+    && Number.isInteger(configuredPort)
+    && configuredPort >= 1
+    && configuredPort <= 65535
+    ? configuredPort
+    : undefined;
+  const ports = [...new Set([
+    ...(validConfiguredPort === undefined ? [] : [validConfiguredPort]),
+    1234,
+    8080,
+  ])];
+  const results = await Promise.allSettled(ports.map(async (port) => {
+    const baseUrl = `http://127.0.0.1:${port}/v1`;
+    const payload = await fetchJson(`${baseUrl}/models`);
+    return { baseUrl, port, models: toLocalModels(parseModelNames(payload), { ...spec, baseUrl }, hardware) };
+  }));
+  const connected = results.flatMap((result) => result.status === 'fulfilled' ? [result.value] : []);
+  const errors = results.flatMap((result) => result.status === 'rejected' ? [result.reason] : []);
+  const responding = connected.find((candidate) => candidate.models.length > 0) ?? connected[0];
+  if (responding) {
+    return {
+      id: spec.id,
+      name: spec.name,
+      status: 'connected',
+      detail: responding.models.length > 0
+        ? `Detected a local OpenAI-compatible model server on port ${responding.port}.`
+        : `Port ${responding.port} responded, but returned no model IDs.`,
+      models: responding.models,
+      openAiCompatible: true,
+    };
+  }
+  return {
+    id: spec.id,
+    name: spec.name,
+    status: statusForFailures(errors),
+    detail: errors.some((error) => error instanceof Error && error.name === 'TimeoutError')
+      ? 'No response on the configured port, 1234, or 8080 within 900 ms.'
+      : 'No browser-readable Magnitude model endpoint found on the configured port, 1234, or 8080.',
+    models: [],
+    openAiCompatible: true,
+  };
+}
+
+export async function scanLocalEngines(options: { magnitudePort?: number } = {}): Promise<LocalModelFitScan> {
   const hardware = getHardwareProfile();
   const scanTasks = [
     scanOllama(hardware),
@@ -257,6 +318,7 @@ export async function scanLocalEngines(): Promise<LocalModelFitScan> {
     scanModelsApi(engineSpecs[2], hardware),
     scanOpenCode(),
     scanModelsApi(engineSpecs[4], hardware),
+    scanMagnitude(hardware, options.magnitudePort),
   ];
   const engines = await Promise.all(scanTasks);
   return { hardware, engines, scannedAt: new Date().toISOString() };
@@ -267,7 +329,7 @@ export function endpointForLocalModel(model: LocalModel): ApiEndpoint {
     id: crypto.randomUUID(),
     name: `${model.engineName} · ${model.id}`,
     baseUrl: model.baseUrl,
-    apiKey: model.engineId === 'ollama' || model.engineId === 'lm-studio' || model.engineId === 'jan' || model.engineId === 'freellmapi'
+    apiKey: model.engineId === 'ollama' || model.engineId === 'lm-studio' || model.engineId === 'jan' || model.engineId === 'freellmapi' || model.engineId === 'magnitude'
       ? 'local'
       : '',
     model: model.id,
