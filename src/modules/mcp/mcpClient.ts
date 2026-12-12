@@ -1,4 +1,5 @@
 import { cryptoVault } from '../../core/cryptoVault';
+import { platformFetch } from '../../lib/platform';
 
 export const MCP_SERVERS_STORAGE_KEY = 'mcp-servers';
 export const MCP_MAX_PAYLOAD_BYTES = 2 * 1024 * 1024;
@@ -409,7 +410,7 @@ export class BrowserMcpClient {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), MCP_REQUEST_TIMEOUT_MS);
     try {
-      const response = await fetch(transport.rpcUrl, {
+      const response = await platformFetch(transport.rpcUrl, {
         method: 'POST',
         headers,
         body: JSON.stringify(body),
@@ -457,7 +458,7 @@ export class BrowserMcpClient {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), MCP_REQUEST_TIMEOUT_MS);
     try {
-      const response = await fetch(server.url, {
+      const response = await platformFetch(server.url, {
         method: 'GET',
         headers,
         signal: controller.signal,

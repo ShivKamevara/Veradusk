@@ -21,19 +21,23 @@ Veradusk is a client-side BYOK tool. Users are responsible for API usage,
 provider terms, their local data, and content they create or import. The
 application does not host a public character gallery.
 
-## Development
+## Web and native builds
 
-Requirements: Node.js 18+ and npm.
+Requirements for web: Node.js 22+ and npm. Native desktop and Android builds
+also require Rust and platform-specific toolchains; see
+[LOCAL_BUILDS.md](./LOCAL_BUILDS.md).
 
 ```sh
-npm install
-npm run dev
+npm ci
+npm run dev:web
 npm run build
 ```
 
-The PWA is served as a static client application. All vault operations require
-a browser with IndexedDB and Web Crypto support; use a secure context (HTTPS or
-localhost).
+The shared Vite frontend is available as a static PWA and as Tauri v2 apps for
+Windows, macOS, Linux, and Android. Native builds use `npm run dev:desktop`,
+`npm run build:desktop`, `npm run android:init`, `npm run dev:android`, and
+`npm run build:android`. All vault operations require IndexedDB and Web Crypto;
+native apps preserve local encrypted data in their platform WebView storage.
 
 ## Roleplay and characters
 
@@ -70,12 +74,14 @@ router's `/models` list. Local Ollama, LM Studio / Jan, and FreeLLMAPI presets
 use a placeholder `local` key and require the local service to be running with
 browser access enabled.
 Use **Auto-Detect Local AI** in the API Vault to scan Ollama, LM Studio, Jan,
-Local OpenCode, and FreeLLMAPI. ModelFit reports browser-visible CPU, memory,
-and WebGL renderer information, estimates model-size fit, and can add
-OpenAI-compatible local models with suggested token limits and API roles.
-Loopback detection depends on browser CORS permissions; Ollama may need
-`OLLAMA_ORIGINS="*"` when launched for browser access. Local OpenCode is
-reported as a bridge service because its API is not OpenAI-compatible.
+Local OpenCode, FreeLLMAPI, and Magnitude. Desktop builds use native HTTP to
+avoid browser CORS restrictions; the native bridge only permits local/private
+network requests. Android local servers must be addressed by the computer's
+LAN IP because `127.0.0.1` refers to the phone. ModelFit uses native system RAM
+and platform-reported GPU memory when available, with manual hardware profiles
+for unsupported GPUs. Web ModelFit continues to use browser-visible hardware hints. Local
+OpenCode is reported as a bridge service because its API is not
+OpenAI-compatible.
 
 **Browse 100+ Free APIs** opens a separately loaded directory fetched directly
 from the public Awesome Free LLM APIs catalog. The normalized catalog is cached

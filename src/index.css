@@ -43,6 +43,20 @@ body {
   color: var(--color-page-text);
 }
 
+#root {
+  min-height: 100dvh;
+}
+
+.native-safe-area {
+  box-sizing: border-box;
+  height: 100dvh;
+  padding:
+    env(safe-area-inset-top)
+    env(safe-area-inset-right)
+    env(safe-area-inset-bottom)
+    env(safe-area-inset-left);
+}
+
 html.light [class~="text-white"],
 html.light [class~="text-slate-100"],
 html.light [class~="text-slate-200"],

@@ -1,15 +1,22 @@
 import type { ApiEndpoint, ApiRole } from '../../types';
+import { getNativeHardwareProfile, platformFetch } from '../../lib/platform';
+
+export type HardwarePresetId = 'auto' | 'gpu-4-ram-16' | 'gpu-8-ram-16' | 'cpu-16' | 'android-mobile';
 
 export type LocalEngineId = 'ollama' | 'lm-studio' | 'jan' | 'opencode' | 'freellmapi' | 'magnitude';
 export type LocalEngineStatus = 'connected' | 'unavailable' | 'cors-blocked';
 export type ModelFitLabel = 'Optimal Fit' | 'Balanced' | 'Memory Heavy';
 export type ModelQuantization = '1.58-bit Ternary' | null;
+export type ModelFitStrategy = 'VRAM' | 'Hybrid RAM + VRAM' | 'CPU expert offload' | 'System RAM';
 
 export interface HardwareProfile {
   cores: number | null;
   deviceMemoryGb: number | null;
+  gpuMemoryGb: number | null;
   gpuDetected: boolean;
   gpuRenderer: string;
+  source: 'browser' | 'native' | 'manual';
+  preset: HardwarePresetId;
 }
 
 export interface LocalModel {
@@ -20,6 +27,7 @@ export interface LocalModel {
   parametersBillions: number | null;
   quantization: ModelQuantization;
   fit: ModelFitLabel;
+  fitStrategy: ModelFitStrategy;
   maxTokens: number;
   roles: ApiRole[];
   openAiCompatible: boolean;
@@ -72,7 +80,7 @@ function statusForFailures(errors: unknown[]): LocalEngineStatus {
 }
 
 async function fetchJson(url: string): Promise<unknown> {
-  const response = await fetch(url, { signal: AbortSignal.timeout(900) });
+  const response = await platformFetch(url, { signal: AbortSignal.timeout(900) });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
   return response.json() as Promise<unknown>;
 }
@@ -94,9 +102,18 @@ function parseModelNames(payload: unknown): string[] {
 }
 
 export function estimateParameterBillions(modelName: string): number | null {
+  const mixture = modelName.match(/(?:^|[^a-z0-9])(\d+(?:\.\d+)?)\s*x\s*(\d+(?:\.\d+)?)\s*b(?:$|[^a-z0-9])/i);
+  if (mixture) return Number(mixture[1]) * Number(mixture[2]);
   const match = modelName.match(/(?:^|[^a-z0-9])(\d+(?:\.\d+)?)\s*b(?:$|[^a-z0-9])/i)
     ?? modelName.match(/[:/_-](\d+(?:\.\d+)?)b(?:$|[-_:])/i);
   return match ? Number(match[1]) : null;
+}
+
+function activeMoeParametersBillions(modelName: string, totalParameters: number): number {
+  const mixture = modelName.match(/(?:^|[^a-z0-9])(\d+(?:\.\d+)?)\s*x\s*(\d+(?:\.\d+)?)\s*b(?:$|[^a-z0-9])/i);
+  if (mixture) return Number(mixture[2]);
+  const active = modelName.match(/(?:^|[^a-z0-9])\d+(?:\.\d+)?\s*b.*?\ba(\d+(?:\.\d+)?)\s*b/i);
+  return active ? Number(active[1]) : totalParameters;
 }
 
 export function detectModelQuantization(modelName: string): ModelQuantization {
@@ -105,7 +122,7 @@ export function detectModelQuantization(modelName: string): ModelQuantization {
     : null;
 }
 
-export function getHardwareProfile(): HardwareProfile {
+export async function getHardwareProfile(preset: HardwarePresetId = 'auto'): Promise<HardwareProfile> {
   const browserNavigator = navigator as Navigator & { deviceMemory?: number };
   let gpuRenderer = '';
   try {
@@ -121,34 +138,102 @@ export function getHardwareProfile(): HardwareProfile {
   } catch {
     gpuRenderer = '';
   }
-  return {
+  const browserProfile: HardwareProfile = {
     cores: Number.isFinite(browserNavigator.hardwareConcurrency) ? browserNavigator.hardwareConcurrency : null,
     deviceMemoryGb: typeof browserNavigator.deviceMemory === 'number' && Number.isFinite(browserNavigator.deviceMemory)
       ? browserNavigator.deviceMemory
       : null,
+    gpuMemoryGb: null,
     gpuDetected: Boolean(gpuRenderer),
     gpuRenderer,
+    source: 'browser',
+    preset: 'auto',
   };
+  if (preset !== 'auto') return manualHardwareProfile(preset, browserProfile);
+  try {
+    const native = await getNativeHardwareProfile();
+    if (!native) return browserProfile;
+    return {
+      ...browserProfile,
+      deviceMemoryGb: native.totalMemoryGb ?? browserProfile.deviceMemoryGb,
+      gpuMemoryGb: native.gpuMemoryGb,
+      gpuDetected: native.gpuMemoryGb !== null || Boolean(native.gpuName),
+      gpuRenderer: native.gpuName ?? browserProfile.gpuRenderer,
+      source: 'native',
+    };
+  } catch {
+    return browserProfile;
+  }
+}
+
+export function manualHardwareProfile(preset: Exclude<HardwarePresetId, 'auto'>, fallback?: HardwareProfile): HardwareProfile {
+  const cores = fallback?.cores ?? 8;
+  const profiles: Record<Exclude<HardwarePresetId, 'auto'>, Omit<HardwareProfile, 'source' | 'preset'>> = {
+    'gpu-4-ram-16': { cores, deviceMemoryGb: 16, gpuMemoryGb: 4, gpuDetected: true, gpuRenderer: 'Manual 4 GB VRAM profile' },
+    'gpu-8-ram-16': { cores, deviceMemoryGb: 16, gpuMemoryGb: 8, gpuDetected: true, gpuRenderer: 'Manual 8 GB VRAM profile' },
+    'cpu-16': { cores, deviceMemoryGb: 16, gpuMemoryGb: 0, gpuDetected: false, gpuRenderer: 'CPU-only profile' },
+    'android-mobile': {
+      cores: Math.min(cores, 8),
+      deviceMemoryGb: 4,
+      gpuMemoryGb: 0,
+      gpuDetected: false,
+      gpuRenderer: 'Conservative Android profile',
+    },
+  };
+  return { ...profiles[preset], source: 'manual', preset };
 }
 
 export function scoreModelFit(
   parametersBillions: number | null,
   hardware: HardwareProfile,
   quantization: ModelQuantization = null,
+  modelName = '',
 ): ModelFitLabel {
-  if (parametersBillions === null) return 'Balanced';
+  return modelFitDetails(parametersBillions, hardware, quantization, modelName).fit;
+}
+
+function modelFitDetails(
+  parametersBillions: number | null,
+  hardware: HardwareProfile,
+  quantization: ModelQuantization,
+  modelName: string,
+): { fit: ModelFitLabel; strategy: ModelFitStrategy } {
+  if (parametersBillions === null) return { fit: 'Balanced', strategy: 'System RAM' };
   const cores = hardware.cores ?? 4;
   const memoryGb = hardware.deviceMemoryGb;
   const q4WorkingSetGb = parametersBillions * 0.75;
-  const estimatedWorkingSetGb = q4WorkingSetGb * (quantization === '1.58-bit Ternary' ? 0.42 : 1);
-  if (memoryGb !== null) {
-    if (estimatedWorkingSetGb + 1.5 <= memoryGb * 0.65 && cores >= 4) return 'Optimal Fit';
-    if (estimatedWorkingSetGb + 1 <= memoryGb) return 'Balanced';
-    return 'Memory Heavy';
+  const activeParametersBillions = activeMoeParametersBillions(modelName, parametersBillions);
+  const isMoe = /\b(?:moe|mixtral|deepseek[- ]v[23])\b/i.test(modelName)
+    || activeParametersBillions < parametersBillions;
+  const quantizationFactor = quantization === '1.58-bit Ternary' ? 0.42 : 1;
+  const estimatedWorkingSetGb = q4WorkingSetGb * quantizationFactor;
+  const activeWorkingSetGb = activeParametersBillions * 0.75 * quantizationFactor;
+  if (hardware.gpuMemoryGb !== null && hardware.gpuMemoryGb > 0) {
+    const availableVram = hardware.gpuMemoryGb * 0.85;
+    if (!isMoe && estimatedWorkingSetGb + 0.75 <= availableVram) {
+      return { fit: 'Optimal Fit', strategy: 'VRAM' };
+    }
+    const hybridAvailable = availableVram + Math.max(0, (memoryGb ?? 0) - 4) * 0.55;
+    if (isMoe && activeWorkingSetGb + 1 <= availableVram && estimatedWorkingSetGb + 1.5 <= hybridAvailable) {
+      return { fit: 'Optimal Fit', strategy: 'CPU expert offload' };
+    }
+    if (estimatedWorkingSetGb + 1 <= hybridAvailable) {
+      return { fit: 'Balanced', strategy: isMoe ? 'CPU expert offload' : 'Hybrid RAM + VRAM' };
+    }
+    return { fit: 'Memory Heavy', strategy: isMoe ? 'CPU expert offload' : 'Hybrid RAM + VRAM' };
   }
-  if (parametersBillions <= 3 && cores >= 4) return 'Optimal Fit';
-  if (parametersBillions <= 8 && cores >= 4) return 'Balanced';
-  return 'Memory Heavy';
+  if (memoryGb !== null) {
+    if (estimatedWorkingSetGb + 1.5 <= memoryGb * 0.65 && cores >= 4) {
+      return { fit: 'Optimal Fit', strategy: isMoe ? 'CPU expert offload' : 'System RAM' };
+    }
+    if (estimatedWorkingSetGb + 1 <= memoryGb) {
+      return { fit: 'Balanced', strategy: isMoe ? 'CPU expert offload' : 'System RAM' };
+    }
+    return { fit: 'Memory Heavy', strategy: isMoe ? 'CPU expert offload' : 'System RAM' };
+  }
+  if (parametersBillions <= 3 && cores >= 4) return { fit: 'Optimal Fit', strategy: isMoe ? 'CPU expert offload' : 'System RAM' };
+  if (parametersBillions <= 8 && cores >= 4) return { fit: 'Balanced', strategy: isMoe ? 'CPU expert offload' : 'System RAM' };
+  return { fit: 'Memory Heavy', strategy: isMoe ? 'CPU expert offload' : 'System RAM' };
 }
 
 function recommendedRoles(parametersBillions: number | null): ApiRole[] {
@@ -170,6 +255,7 @@ function toLocalModels(
   return names.map((id) => {
     const parametersBillions = estimateParameterBillions(id);
     const quantization = detectModelQuantization(id);
+    const fit = modelFitDetails(parametersBillions, hardware, quantization, id);
     return {
       id,
       engineId: spec.id,
@@ -177,7 +263,8 @@ function toLocalModels(
       baseUrl: spec.baseUrl,
       parametersBillions,
       quantization,
-      fit: scoreModelFit(parametersBillions, hardware, quantization),
+      fit: fit.fit,
+      fitStrategy: fit.strategy,
       maxTokens: recommendedMaxTokens(parametersBillions),
       roles: recommendedRoles(parametersBillions),
       openAiCompatible: spec.openAiCompatible,
@@ -310,8 +397,8 @@ async function scanMagnitude(hardware: HardwareProfile, configuredPort?: number)
   };
 }
 
-export async function scanLocalEngines(options: { magnitudePort?: number } = {}): Promise<LocalModelFitScan> {
-  const hardware = getHardwareProfile();
+export async function scanLocalEngines(options: { magnitudePort?: number; hardwarePreset?: HardwarePresetId } = {}): Promise<LocalModelFitScan> {
+  const hardware = await getHardwareProfile(options.hardwarePreset);
   const scanTasks = [
     scanOllama(hardware),
     scanModelsApi(engineSpecs[1], hardware),
@@ -343,6 +430,8 @@ export function endpointForLocalModel(model: LocalModel): ApiEndpoint {
 
 export function hardwareProfileLabel(hardware: HardwareProfile): string {
   const memory = hardware.deviceMemoryGb === null ? 'RAM unknown' : `~${hardware.deviceMemoryGb}GB+ RAM`;
+  const vram = hardware.gpuMemoryGb && hardware.gpuMemoryGb > 0 ? ` · ${hardware.gpuMemoryGb}GB VRAM` : '';
   const cores = hardware.cores === null ? 'Cores unknown' : `${hardware.cores} Cores`;
-  return `${cores} · ${memory} · ${hardware.gpuDetected ? 'GPU Detected' : 'GPU not detected'}`;
+  const source = hardware.source === 'native' ? ' · Native hardware' : hardware.source === 'manual' ? ' · Manual profile' : '';
+  return `${cores} · ${memory}${vram} · ${hardware.gpuDetected ? 'GPU Detected' : 'GPU not detected'}${source}`;
 }

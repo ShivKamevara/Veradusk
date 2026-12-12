@@ -1,4 +1,5 @@
 import type { ApiEndpoint, VoiceProfile } from '../../types';
+import { platformFetch } from '../../lib/platform';
 import { cryptoVault } from '../../core/cryptoVault';
 import {
   chunkSpeechSegments,
@@ -207,7 +208,7 @@ export class VoiceEngine {
     endpoint: ApiEndpoint,
     requestId: number,
   ): Promise<void> {
-    const response = await fetch(endpointUrl(endpoint.baseUrl, 'audio/speech'), {
+    const response = await platformFetch(endpointUrl(endpoint.baseUrl, 'audio/speech'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

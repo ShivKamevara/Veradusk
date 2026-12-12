@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ExternalLink, RefreshCw, Search, X } from 'lucide-react';
 import { PROVIDER_PRESETS } from './providerPresets';
+import { platformFetch } from '../../lib/platform';
 
 const DIRECTORY_URL = 'https://raw.githubusercontent.com/mnfst/awesome-free-llm-apis/main/data.json';
 const CACHE_KEY = 'veradusk-free-api-directory';
@@ -202,7 +203,7 @@ async function fetchDirectory(): Promise<FreeApiProvider[]> {
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), 15_000);
   try {
-    const response = await fetch(DIRECTORY_URL, {
+    const response = await platformFetch(DIRECTORY_URL, {
       headers: { Accept: 'application/json' },
       signal: controller.signal,
       cache: 'no-store',

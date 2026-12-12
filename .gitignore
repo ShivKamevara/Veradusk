@@ -81,6 +81,8 @@ out
 # Nuxt.js build / generate output
 .nuxt
 dist
+src-tauri/target/
+src-tauri/gen/
 .output
 
 # NitroJS

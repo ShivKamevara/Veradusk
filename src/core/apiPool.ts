@@ -1,5 +1,6 @@
 import type { ApiEndpoint, ApiRole } from '../types';
 import { cryptoVault } from './cryptoVault';
+import { isLocalNetworkUrl, platformFetch } from '../lib/platform';
 
 export interface EndpointMetrics {
   latencyMs: number | null;
@@ -88,17 +89,8 @@ function endpointUrl(baseUrl: string, path: string): string {
   return `${baseUrl.trim().replace(/\/+$/, '')}/${path}`;
 }
 
-function endpointHostname(endpoint: Pick<ApiEndpoint, 'baseUrl'>): string {
-  try {
-    return new URL(endpoint.baseUrl).hostname.toLowerCase();
-  } catch {
-    return '';
-  }
-}
-
 export function isLocalApiEndpoint(endpoint: Pick<ApiEndpoint, 'baseUrl'>): boolean {
-  const hostname = endpointHostname(endpoint);
-  return hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '::1' || hostname === '[::1]' || hostname.endsWith('.localhost');
+  return isLocalNetworkUrl(endpoint.baseUrl);
 }
 
 function isOllamaEndpoint(endpoint: ApiEndpoint): boolean {
@@ -173,7 +165,7 @@ export class ApiPool {
 
   async ping(endpoint: ApiEndpoint): Promise<number> {
     const start = performance.now();
-    const response = await fetch(endpointUrl(endpoint.baseUrl, 'models'), {
+    const response = await platformFetch(endpointUrl(endpoint.baseUrl, 'models'), {
       headers: endpoint.apiKey ? { Authorization: `Bearer ${endpoint.apiKey}` } : {},
     });
     const latencyMs = Math.round(performance.now() - start);
@@ -187,7 +179,7 @@ export class ApiPool {
   }
 
   async fetchModels(endpoint: Pick<ApiEndpoint, 'baseUrl' | 'apiKey'>): Promise<string[]> {
-    const response = await fetch(endpointUrl(endpoint.baseUrl, 'models'), {
+    const response = await platformFetch(endpointUrl(endpoint.baseUrl, 'models'), {
       headers: endpoint.apiKey ? { Authorization: `Bearer ${endpoint.apiKey}` } : {},
     });
     if (!response.ok) {
@@ -269,7 +261,7 @@ export class ApiPool {
               const maxTokens = isLocalApiEndpoint(endpoint) || isOllamaEndpoint(endpoint)
                 ? Math.min(2048, configuredMaxTokens)
                 : configuredMaxTokens;
-              const response = await fetch(endpointUrl(endpoint.baseUrl, 'chat/completions'), {
+              const response = await platformFetch(endpointUrl(endpoint.baseUrl, 'chat/completions'), {
                 method: 'POST',
                 headers: {
                   'Content-Type': 'application/json',

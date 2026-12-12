@@ -22,6 +22,7 @@ import { applyTheme, getSavedTheme, SettingsModal, type ThemeMode } from './comp
 import { VaultSettingsModal } from './components/VaultSettingsModal';
 import { apiPool } from './core/apiPool';
 import { cryptoVault, type VaultSettings } from './core/cryptoVault';
+import { isAndroid } from './lib/platform';
 import { webLlmProvider } from './core/webLlmProvider';
 import { CharacterStudioModal } from './modules/characterStudio/CharacterStudioModal';
 import { createCharacterCard } from './modules/characterStudio/cardCodec';
@@ -334,7 +335,7 @@ export default function App() {
   }
 
   return (
-    <div className={`flex h-screen min-h-[540px] overflow-hidden ${immersiveRoleplay ? 'bg-[#0a0c12]' : ''}`}>
+    <div className={`flex h-screen min-h-[540px] overflow-hidden ${isAndroid() ? 'native-safe-area' : ''} ${immersiveRoleplay ? 'bg-[#0a0c12]' : ''}`}>
       {sidebarOpen && !immersiveRoleplay && (
         <aside className="flex w-64 shrink-0 flex-col border-r border-line bg-[#0d1018] max-md:absolute max-md:inset-y-0 max-md:left-0 max-md:z-20">
           <div className="flex h-16 items-center gap-3 border-b border-line px-5">

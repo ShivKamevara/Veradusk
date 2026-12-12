@@ -1,3 +1,5 @@
+import { platformFetch } from '../../lib/platform';
+
 export const OPENCODE_BASE_URL = 'http://127.0.0.1:4096';
 export const OPENCODE_START_COMMAND = 'opencode serve --port 4096 --cors "*"';
 const REQUEST_TIMEOUT_MS = 15_000;
@@ -32,7 +34,7 @@ async function request(path: string, init?: RequestInit, timeoutMs = REQUEST_TIM
   else externalSignal?.addEventListener('abort', abortFromExternal, { once: true });
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(`${OPENCODE_BASE_URL}${path}`, {
+    const response = await platformFetch(`${OPENCODE_BASE_URL}${path}`, {
       ...init,
       signal: controller.signal,
       credentials: 'omit',

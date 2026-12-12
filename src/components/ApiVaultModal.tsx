@@ -1,21 +1,28 @@
 import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { BookOpen, Check, Cpu, ExternalLink, FlaskConical, Pencil, Plus, Save, Search, Trash2, X } from 'lucide-react';
 import { apiPool, DEFAULT_MAX_TOKENS } from '../core/apiPool';
+import { cryptoVault } from '../core/cryptoVault';
 import { getWebLlmStatus, isWebGpuAvailable, setWebLlmEnabled, subscribeWebLlmStatus } from '../core/webLlmProvider';
+import { isAndroid, isAllowedInsecureLocalUrl } from '../lib/platform';
 import type { FreeApiProvider } from '../modules/vault/FreeApiDirectoryModal';
 import {
   endpointForLocalModel,
   hardwareProfileLabel,
   scanLocalEngines,
+  type HardwarePresetId,
   type LocalModel,
   type LocalModelFitScan,
-} from '../modules/vault/localModelFit';
+} from '../lib/localModelFit';
 import { PROVIDER_PRESETS } from '../modules/vault/providerPresets';
 import type { ApiEndpoint, ApiRole } from '../types';
 
 const FreeApiDirectoryModal = lazy(() => import('../modules/vault/FreeApiDirectoryModal').then((module) => ({ default: module.FreeApiDirectoryModal })));
 const roles: ApiRole[] = ['creative', 'fast_utility', 'architect', 'worker'];
 const freePresetIds = ['google-ai-studio', 'groq-free', 'openrouter-free', 'cerebras-free', 'opencode-zen'];
+
+function isHardwarePresetId(value: unknown): value is HardwarePresetId {
+  return value === 'auto' || value === 'gpu-4-ram-16' || value === 'gpu-8-ram-16' || value === 'cpu-16' || value === 'android-mobile';
+}
 
 const emptyDraft = (): ApiEndpoint => ({
   id: '',
@@ -53,9 +60,23 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
   const [localScan, setLocalScan] = useState<LocalModelFitScan | null>(null);
   const [scanningLocal, setScanningLocal] = useState(false);
   const [magnitudePort, setMagnitudePort] = useState('8080');
+  const [hardwarePreset, setHardwarePreset] = useState<HardwarePresetId>('auto');
   const modelFetchId = useRef(0);
 
   useEffect(() => subscribeWebLlmStatus(setWebLlmStatus), []);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let active = true;
+    void cryptoVault.get<HardwarePresetId>('local-model-fit-hardware')
+      .then((saved) => {
+        if (active && isHardwarePresetId(saved)) setHardwarePreset(saved);
+      })
+      .catch((loadError: unknown) => {
+        if (active) setError(loadError instanceof Error ? loadError.message : 'Unable to load the hardware profile.');
+      });
+    return () => { active = false; };
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -82,6 +103,31 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
     setNotice(`${preset.name} preset loaded. Fetching available models…`);
     setError('');
     void fetchModelsFor(preset.baseUrl, preset.apiKey);
+  }
+
+  function useMagnitudePreset() {
+    const port = Number(magnitudePort);
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      setError('Magnitude port must be an integer from 1 to 65535.');
+      return;
+    }
+    const preset = PROVIDER_PRESETS.find((item) => item.id === 'magnitude');
+    if (!preset) return;
+    const baseUrl = `http://localhost:${port}/v1`;
+    setSelectedPresetId(preset.id);
+    setDraft((current) => ({
+      ...current,
+      name: preset.name,
+      baseUrl,
+      model: preset.model,
+      maxTokens: 4096,
+      roles: [...preset.roles],
+      apiKey: preset.apiKey,
+    }));
+    setAvailableModels([]);
+    setModelSearch('');
+    setNotice(`${preset.name} preset loaded for port ${port}.`);
+    setError('');
   }
 
   function fillFromDirectory(provider: FreeApiProvider) {
@@ -166,9 +212,10 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
       setError('Enter a valid endpoint URL.');
       return;
     }
-    const isLoopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
-    if (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopback)) {
-      setError('Use HTTPS for remote endpoints. Plain HTTP is allowed only for a local loopback endpoint.');
+    const insecureLocalAllowed = url.protocol === 'http:'
+      && (isAllowedInsecureLocalUrl(baseUrl) && (['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) || isAndroid()));
+    if (url.protocol !== 'https:' && !insecureLocalAllowed) {
+      setError('Use HTTPS for remote endpoints. Plain HTTP is allowed only for loopback or, on Android, a private LAN model server.');
       return;
     }
     const normalized = {
@@ -242,7 +289,7 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
       if (!Number.isInteger(port) || port < 1 || port > 65535) {
         throw new Error('Magnitude port must be an integer from 1 to 65535.');
       }
-      setLocalScan(await scanLocalEngines({ magnitudePort: port }));
+      setLocalScan(await scanLocalEngines({ magnitudePort: port, hardwarePreset }));
     } catch (scanError) {
       setError(scanError instanceof Error ? scanError.message : 'Unable to scan local AI engines.');
     } finally {
@@ -281,6 +328,22 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
             <h2 id="api-vault-title" className="mt-1 text-xl font-semibold text-white">API endpoint vault</h2>
             <p className="mt-1 text-sm text-slate-400">Credentials are encrypted in your browser and sent only to the provider you select.</p>
           </div>
+          <label className="mt-3 block max-w-sm text-[10px] text-slate-500">Hardware profile for fit estimates
+            <select value={hardwarePreset} onChange={(event) => {
+              const preset = event.target.value as HardwarePresetId;
+              setHardwarePreset(preset);
+              void cryptoVault.set('local-model-fit-hardware', preset).catch((saveError: unknown) => {
+                setError(saveError instanceof Error ? saveError.message : 'Unable to save the hardware profile.');
+              });
+            }} className="mt-1 w-full rounded-md border border-line bg-panel px-2.5 py-2 text-xs text-white">
+              <option value="auto">Auto-detect device hardware</option>
+              <option value="gpu-4-ram-16">4 GB VRAM · 16 GB RAM</option>
+              <option value="gpu-8-ram-16">8 GB VRAM · 16 GB RAM</option>
+              <option value="cpu-16">CPU-only · 16 GB RAM</option>
+              <option value="android-mobile">Android Mobile · conservative 4 GB RAM</option>
+            </select>
+          </label>
+          {isAndroid() && <p className="mt-2 rounded-md border border-amber-300/10 bg-amber-300/5 p-2 text-[10px] leading-4 text-amber-100/80">On Android, <code className="font-mono">127.0.0.1</code> is the phone, not your computer. For a model server on another device, enter its LAN address (such as <code className="font-mono">192.168.1.20</code>) and configure it to allow local-network requests.</p>}
           <button type="button" onClick={onClose} className="rounded-lg p-2 text-slate-400 hover:bg-white/5 hover:text-white" aria-label="Close API vault">
             <X size={20} />
           </button>
@@ -347,7 +410,7 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
                   <label className="text-[10px] text-slate-500">Local port
                     <input type="number" min={1} max={65535} value={magnitudePort} onChange={(event) => setMagnitudePort(event.target.value)} className="mt-1 block w-24 rounded-md border border-line bg-ink px-2 py-1.5 text-xs text-white" />
                   </label>
-                  <button type="button" onClick={() => useQuickPreset('magnitude')} disabled={isSaving} className="rounded-md border border-accent/30 px-2.5 py-1.5 text-[10px] text-violet-200 hover:bg-accent/10 disabled:opacity-40">Add Magnitude preset</button>
+                  <button type="button" onClick={useMagnitudePreset} disabled={isSaving} className="rounded-md border border-accent/30 px-2.5 py-1.5 text-[10px] text-violet-200 hover:bg-accent/10 disabled:opacity-40">Add Magnitude preset</button>
                 </div>
               </div>
               {localScan && (
@@ -390,6 +453,7 @@ export function ApiVaultModal({ isOpen, endpoints, onClose, onSave, onHealthChan
                                 <span className={`rounded border px-1.5 py-0.5 ${fitStyle}`}>{model.fit}</span>
                                 <span className="rounded bg-white/5 px-1.5 py-0.5 text-slate-400">{model.parametersBillions === null ? 'Size unknown' : `${model.parametersBillions}B params`}</span>
                                 {model.quantization && <span className="rounded border border-violet-300/20 bg-violet-300/5 px-1.5 py-0.5 text-violet-200">{model.quantization}</span>}
+                                <span className="rounded bg-white/5 px-1.5 py-0.5 text-slate-400">{model.fitStrategy}</span>
                                 <span className="rounded bg-white/5 px-1.5 py-0.5 text-slate-400">max {model.maxTokens.toLocaleString()} tokens</span>
                                 <span className="rounded bg-white/5 px-1.5 py-0.5 text-slate-400">{model.roles.map((role) => role === 'fast_utility' ? 'Fast Utility' : role === 'creative' ? 'Primary RP' : 'Dev Swarm').join(' · ')}</span>
                               </div>

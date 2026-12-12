@@ -6,12 +6,21 @@
   "license": "AGPL-3.0-only",
   "scripts": {
     "dev": "vite",
-    "build": "tsc -b && vite build",
-    "preview": "vite preview"
+    "dev:web": "vite",
+    "build": "npm run build:web",
+    "build:web": "tsc -b && vite build",
+    "preview": "vite preview",
+    "dev:desktop": "tauri dev",
+    "build:desktop": "tauri build",
+    "dev:android": "node scripts/configure-android-network.mjs && tauri android dev",
+    "build:android": "node scripts/configure-android-network.mjs && tauri android build --apk --ci",
+    "android:init": "tauri android init --ci && node scripts/configure-android-network.mjs"
   },
   "dependencies": {
     "@mlc-ai/web-llm": "^0.2.89",
     "@modelcontextprotocol/sdk": "^1.12.1",
+    "@tauri-apps/api": "^2.5.0",
+    "@tauri-apps/plugin-http": "^2.4.4",
     "idb": "^8.0.3",
     "lucide-react": "^0.468.0",
     "react": "^18.3.1",
@@ -23,6 +32,7 @@
     "@types/react": "^18.3.18",
     "@types/react-dom": "^18.3.5",
     "@types/three": "^0.172.0",
+    "@tauri-apps/cli": "^2.5.0",
     "@vitejs/plugin-react": "^4.3.4",
     "autoprefixer": "^10.4.20",
     "postcss": "^8.5.1",

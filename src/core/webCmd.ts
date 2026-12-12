@@ -2,6 +2,7 @@ import type { ApiToolDefinition } from './apiPool';
 import { getCachedResponse, hashModelIdentity, setCachedResponse } from './responseCache';
 import { loadGraph } from '../modules/memory/graphStore';
 import { retrieveContext } from '../modules/memory/retrieval';
+import { platformFetch } from '../lib/platform';
 
 export const DEFAULT_WEB_CMD_CHAR_LIMIT = 1_500;
 const MAX_FETCH_BYTES = 2_000_000;
@@ -156,7 +157,7 @@ async function fetchBoundedText(url: string, accept = 'text/html, text/plain, ap
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), COMMAND_TIMEOUT_MS);
   try {
-    const response = await fetch(url, {
+    const response = await platformFetch(url, {
       method: 'GET',
       headers: { Accept: accept },
       credentials: 'omit',
@@ -288,7 +289,7 @@ function decodeBase64(value: string): string {
 }
 
 async function githubRequest(path: string): Promise<unknown> {
-  const response = await fetch(`https://api.github.com${path}`, {
+  const response = await platformFetch(`https://api.github.com${path}`, {
     method: 'GET',
     headers: {
       Accept: 'application/vnd.github+json',
